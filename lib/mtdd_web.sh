@@ -182,7 +182,7 @@ _mtdd_web_transport() {
     if [[ "$list" == *webrtc* ]] && { [ "$rtc" = off ] || ! mtdd_supports webrtc; }; then
         list=$(tr ',' '\n' <<< "$list" | grep -vx webrtc | paste -sd, -)
     fi
-    if [[ "$list" == *http3* ]] && { [ "$h3" = off ] || ! mtdd_supports http3 || ! web_mtdd_native_tls; }; then
+    if [[ "$list" == *http3* ]] && { [ "$h3" = off ] || ! mtdd_supports http3 || { ! web_mtdd_native_tls && ! mtdd_web_direct_requested; }; }; then
         list=$(tr ',' '\n' <<< "$list" | grep -vx http3 | paste -sd, -)
     fi
     [ -n "$list" ] || list=websocket,https

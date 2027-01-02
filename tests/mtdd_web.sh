@@ -427,6 +427,52 @@ OLD
         jq -e '.web.h3_listen == null and .web.trace_socket == null and .web.carriers == ["websocket","https"]' "$MTDD_MGR_CONFIG" >/dev/null
         rm -f "$MTDD_MGR_TUNE"
         unset MTDD_MGR_CHECK_BIN
+
+    fi
+)
+
+# Регрессия: save_settings -> load_settings сохраняет http3 (и 4 носителя) между процессами,
+# в режиме Только WEB (PROXY_MODE=web) и при выбранном прямом WEB до включения WEB.
+(
+    set +u
+    if mtdd_supports http3; then
+        _sfile="$t/h3-persist.conf"
+        SETTINGS_FILE="$_sfile"
+        _mktemp() { mktemp "$1/${2:-tmp}.XXXXXX"; }
+        _ensure_ip_history_timer() { :; }
+        _ensure_availability_timer() { :; }
+        binengine_apply_names() { :; }
+        MTPROXYL_MODE=manager; ENGINE_KIND=mtdd; PROXY_MODE=web; WEB_ENABLED=true
+        MTDD_WEB_DIRECT=true; PROXY_PORT=443; WEB_PUBLIC_PORT=443
+        WEB_FRONTEND=nginx; WEB_LAYOUT=shared; MASKING_ENABLED=true
+        WEB_CARRIERS=websocket,https; WEB_MTDD_H3=""
+        save_settings
+        web_set_param WEB_CARRIERS http3,websocket,https >/dev/null
+        WEB_CARRIERS=""; WEB_MTDD_H3=""
+        load_settings
+        [ "$WEB_CARRIERS" = "http3,websocket,https" ]
+        web_set_param WEB_MTDD_H3 0.0.0.0:443 >/dev/null
+        WEB_CARRIERS=""; WEB_MTDD_H3=""
+        load_settings
+        [ "$WEB_CARRIERS" = "http3,websocket,https" ]
+        [ "$WEB_MTDD_H3" = "0.0.0.0:443" ]
+        generate_mtdd_config
+        jq -e '.modes == ["web"] and .web.carriers == ["http3","websocket","https"] and .web.h3_listen == ["0.0.0.0:443"]' "$MTDD_MGR_CONFIG" >/dev/null
+        [ "$(web_carriers_chain)" = "http3 → websocket → https" ]
+        [ "$(web_carriers_saved)" = "http3,websocket,https" ]
+        web_status_json | jq -e '.carriers == "http3,websocket,https" and .mtdd_native_tls == true' >/dev/null
+
+        # 4 носителя (http3 + webrtc) также переживают load_settings.
+        WEB_CARRIERS="http3,websocket,https,webrtc"
+        save_settings
+        WEB_CARRIERS=""
+        load_settings
+        [ "$WEB_CARRIERS" = "http3,websocket,https,webrtc" ]
+
+        # При выбранном MTDD_WEB_DIRECT=true до включения WEB (WEB_ENABLED=false) http3 не скрывается.
+        WEB_ENABLED=false; WEB_CARRIERS="websocket,http3,https"; WEB_MTDD_H3="0.0.0.0:443"
+        [ "$(web_carriers_saved)" = "websocket,http3,https" ]
+        web_status_json | jq -e '.mtdd_native_tls == true' >/dev/null
     fi
 )
 printf 'OK mtdd_web%s\n' "${MTPROXYL_TEST_MTDD_BIN:+ (real binary)}"

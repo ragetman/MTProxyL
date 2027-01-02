@@ -4,6 +4,11 @@
 
 Все изменения проекта документируются в этом файле.
 
+## v1.9.11 — в разработке
+
+- Исправлено сохранение `http3` в `WEB_CARRIERS` при загрузке `settings.conf` (`lib/settings.sh`): `load_settings()` теперь пропускает `http3` и до четырёх носителей `mtdd` (`http3,websocket,https,webrtc`), благодаря чему включение HTTP/3 через панель или CLI больше не сбрасывается при `mtproxyl web enable` и обновлении страницы.
+- При выбранном прямом WEB/TLS (`MTDD_WEB_DIRECT=true`) до включения WEB Proxy сохранённый `http3` больше не скрывается из `web settable` и `web_carriers_saved`, а `web json` сообщает `mtdd_native_tls: true` без ложного предупреждения в панели.
+
 ## v1.9.10 — 02.01.2027
 
 - Поддержка **mtdd 1.1.1** (обновление через `mtproxyl engine update main` или `mtproxyl engine update 1.1.1` и безопасный откат на более ранние сборки):

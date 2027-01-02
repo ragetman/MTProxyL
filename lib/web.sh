@@ -1812,7 +1812,7 @@ web_status_json() {
         "$(mtdd_mgr_active && echo true || echo false)" \
         "$(mtdd_web_direct_requested && echo true || echo false)" \
         "$(mtdd_web_direct_active && echo true || echo false)" \
-        "$(web_mtdd_native_tls 2>/dev/null && echo true || echo false)"
+        "$( { web_mtdd_native_tls 2>/dev/null || mtdd_web_direct_requested 2>/dev/null; } && echo true || echo false)"
 }
 
 # ── Проверка предусловий ──────────────────────────────────────

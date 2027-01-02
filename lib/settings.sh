@@ -797,7 +797,7 @@ load_settings() {
     [ "$WEB_TARGET_ENABLED" = "true" ] || WEB_TARGET_ENABLED="false"
     [[ "$WEB_TARGET_PORT" =~ ^[0-9]{1,5}$ ]] || WEB_TARGET_PORT=""
     if { [ "${ENGINE_KIND:-}" = mtdd ] || [ "${MTPROXYL_MODE:-}" = reanimator ]; } &&
-        [[ "$WEB_CARRIERS" =~ ^(websocket|https|webrtc)(,(websocket|https|webrtc)){0,2}$ ]]; then :
+        [[ "$WEB_CARRIERS" =~ ^(http3|websocket|https|webrtc)(,(http3|websocket|https|webrtc)){0,3}$ ]]; then :
     elif ! [[ "$WEB_CARRIERS" =~ ^(https|https-lanes|websocket|websocket-lanes)(,(https|https-lanes|websocket|websocket-lanes)){0,3}$ ]]; then WEB_CARRIERS=""; fi
     # ee движок в WEB не принимает — только plain и dd.
     case "$WEB_SECRET_MODE" in
