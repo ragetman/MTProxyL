@@ -390,6 +390,7 @@ _argsgen_build() {
         if mtdd_mgr_active 2>/dev/null; then
             [ "${WEB_MTDD_HTTP2:-auto}" = auto ] || _a+=(--mtdd-http2 "$WEB_MTDD_HTTP2")
             [ -z "${WEB_MTDD_RTC:-}" ] || _a+=(--mtdd-rtc "$WEB_MTDD_RTC")
+            [ -z "${WEB_MTDD_H3:-}" ] || _a+=(--mtdd-h3 "$WEB_MTDD_H3")
         fi
         _a+=(--web-frontend "${WEB_FRONTEND:-nginx}")
         [ "${WEB_DNS_CHECK:-true}" = "false" ] && _a+=(--web-dns-check no)

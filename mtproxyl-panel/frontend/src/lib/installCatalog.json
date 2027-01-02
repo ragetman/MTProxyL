@@ -185,6 +185,14 @@
       "repeat": false
     },
     {
+      "name": "--mtdd-h3",
+      "group": "mtdd с WEB в Manager",
+      "hint": "off|auto|first|fallback|IP:порт",
+      "description": "HTTP/3 (UDP) на встроенном TLS mtdd (1.1.1+)",
+      "aliases": [],
+      "repeat": false
+    },
+    {
       "name": "--proxy-mode",
       "group": "Прокси",
       "hint": "mtproto|web|combined",
@@ -896,6 +904,8 @@
     "web.base_path",
     "web.carriers",
     "web.http2",
+    "web.h3_listen",
+    "web.trace_socket",
     "server_hello_split",
     "hello_pace_burst",
     "hello_pace_refill_ms",

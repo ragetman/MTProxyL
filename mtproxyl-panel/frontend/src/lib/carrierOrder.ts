@@ -1,10 +1,17 @@
-export const MTDD_CARRIERS = ['websocket', 'https', 'webrtc'] as const;
+export const MTDD_CARRIERS = ['http3', 'websocket', 'https', 'webrtc'] as const;
 export type MtddCarrier = (typeof MTDD_CARRIERS)[number];
 
 const isMtddCarrier = (value: string): value is MtddCarrier =>
-  value === 'websocket' || value === 'https' || value === 'webrtc';
+  value === 'http3' || value === 'websocket' || value === 'https' || value === 'webrtc';
 
-/** Повторяет правила _mtdd_carriers_valid из lib/mtdd_web.sh. */
+function firstTcpCarrier(order: readonly string[]): 'websocket' | 'https' | null {
+  for (const item of order) {
+    if (item === 'websocket' || item === 'https') return item;
+  }
+  return null;
+}
+
+/** Повторяет правила _mtdd_carriers_valid из lib/mtdd_web.sh и mtdd 1.1.1 src/config.cpp. */
 export function isValidMtddCarriers(order: readonly string[]): boolean {
   if (order.length === 0 || order.length > MTDD_CARRIERS.length) return false;
   const seen = new Set<string>();
@@ -12,8 +19,10 @@ export function isValidMtddCarriers(order: readonly string[]): boolean {
     if (!isMtddCarrier(item) || seen.has(item)) return false;
     seen.add(item);
   }
-  if (!seen.has('webrtc')) return true;
-  return order[0] === 'websocket' || (order[0] === 'webrtc' && order[1] === 'websocket');
+  const tcp = firstTcpCarrier(order);
+  if (!tcp) return false;
+  if (seen.has('webrtc')) return tcp === 'websocket';
+  return true;
 }
 
 export function parseMtddCarriers(value: string): MtddCarrier[] {
@@ -28,13 +37,26 @@ export function parseMtddCarriers(value: string): MtddCarrier[] {
   }
   if (parsed.length === 0) return ['websocket', 'https'];
   if (isValidMtddCarriers(parsed)) return parsed;
-  // При невалидном порядке с webrtc ставим websocket первым.
-  const rest = parsed.filter((c) => c !== 'websocket');
-  return ['websocket', ...rest];
+  if (!firstTcpCarrier(parsed)) return ['websocket', ...parsed];
+  // При невалидном порядке с webrtc ставим websocket перед https, сохраняя http3.
+  const withoutWs = parsed.filter((c) => c !== 'websocket');
+  const httpsIdx = withoutWs.indexOf('https');
+  if (httpsIdx >= 0) {
+    return [...withoutWs.slice(0, httpsIdx), 'websocket', ...withoutWs.slice(httpsIdx)];
+  }
+  return ['websocket', ...withoutWs];
 }
 
-export function mtddAvailableCarriers(order: readonly MtddCarrier[], webrtcSupported: boolean): MtddCarrier[] {
-  return webrtcSupported || order.includes('webrtc') ? [...MTDD_CARRIERS] : ['websocket', 'https'];
+export function mtddAvailableCarriers(
+  order: readonly MtddCarrier[],
+  webrtcSupported: boolean,
+  http3Supported = false,
+): MtddCarrier[] {
+  const result: MtddCarrier[] = [];
+  if (http3Supported || order.includes('http3')) result.push('http3');
+  result.push('websocket', 'https');
+  if (webrtcSupported || order.includes('webrtc')) result.push('webrtc');
+  return result;
 }
 
 export function toggleMtddCarrier(order: readonly MtddCarrier[], carrier: MtddCarrier): MtddCarrier[] | null {
@@ -42,9 +64,21 @@ export function toggleMtddCarrier(order: readonly MtddCarrier[], carrier: MtddCa
     const next = order.filter((c) => c !== carrier);
     return isValidMtddCarriers(next) ? next : null;
   }
+  if (carrier === 'http3') {
+    const tcp = firstTcpCarrier(order);
+    const idx = tcp ? order.indexOf(tcp) : -1;
+    if (idx >= 0) {
+      return [...order.slice(0, idx + 1), 'http3', ...order.slice(idx + 1)];
+    }
+    return ['websocket', 'http3', ...order];
+  }
   if (carrier === 'webrtc') {
-    if (order[0] === 'websocket') return [...order, 'webrtc'];
+    if (firstTcpCarrier(order) === 'websocket') return [...order, 'webrtc'];
     const withoutWs = order.filter((c) => c !== 'websocket');
+    const httpsIdx = withoutWs.indexOf('https');
+    if (httpsIdx >= 0) {
+      return [...withoutWs.slice(0, httpsIdx), 'websocket', ...withoutWs.slice(httpsIdx), 'webrtc'];
+    }
     return ['websocket', ...withoutWs, 'webrtc'];
   }
   const next = [...order, carrier];
@@ -71,5 +105,8 @@ export function mtddCarrierLockReason(order: readonly MtddCarrier[], carrier: Mt
   if (!order.includes(carrier)) return null;
   if (order.length <= 1) return 'Должен остаться хотя бы один транспорт';
   if (carrier === 'websocket' && order.includes('webrtc')) return 'WebSocket нужен, пока включён WebRTC';
+  if ((carrier === 'websocket' || carrier === 'https') && !firstTcpCarrier(order.filter((c) => c !== carrier))) {
+    return 'Нужен хотя бы один TCP-транспорт (websocket или https)';
+  }
   return null;
 }

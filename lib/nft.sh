@@ -980,8 +980,10 @@ _mtdd_rtc_ports() {
     web_is_mtdd 2>/dev/null && web_is_enabled || return 0
     mtdd_mgr_active && cfg="${MTDD_MGR_CONFIG:-}"
     [ -s "$cfg" ] || return 0
-    jq -r 'select(.web.enabled != false and ((.web.carriers//[])|index("webrtc"))) |
-        [.web.rtc_listen] | flatten | .[] | strings | split(":")[-1]' "$cfg" |
+    jq -r 'select(.web.enabled != false) |
+        (if ((.web.carriers//[])|index("webrtc")) then [.web.rtc_listen] else [] end),
+        (if ((.web.carriers//[])|index("http3")) or (.web.h3_listen != null and .web.h3_listen != "" and .web.h3_listen != []) then [.web.h3_listen] else [] end)
+        | flatten | .[] | strings | split(":")[-1]' "$cfg" |
         awk '/^[0-9]+$/ && $1>0 && $1<=65535 && !seen[$1]++ {print $1+0}' | paste -sd, -
 }
 

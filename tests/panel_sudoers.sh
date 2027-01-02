@@ -67,6 +67,7 @@ grep -Fxq "mtproxyl-panel ALL=(root) NOPASSWD: $tmp/cli builder --json" "$tmp/br
 [ "$("$gate" "$tmp/cli" doctor --backup mtproxyl-20261221-100000.tar.gz)" = "<doctor><--backup><mtproxyl-20261221-100000.tar.gz>" ]
 [ "$("$gate" "$tmp/cli" settings set PROXY_LOG_LEVEL verbose)" = '<settings><set><PROXY_LOG_LEVEL><verbose>' ]
 [ "$("$gate" "$tmp/cli" web set WEB_DOMAIN example.org)" = '<web><set><WEB_DOMAIN><example.org>' ]
+[ "$("$gate" "$tmp/cli" web set WEB_MTDD_H3 0.0.0.0:443)" = '<web><set><WEB_MTDD_H3><0.0.0.0:443>' ]
 [ "$(printf test | "$gate" "$tmp/cli" target-config write)" = '<target-config><write>test' ]
 [ "$("$gate" journalctl -u demo -n 40 --no-pager -o short-iso)" = '<-u><demo><-n><40><--no-pager><-o><short-iso>' ]
 [ "$("$gate" docker ps --quiet --filter name=demo)" = '<ps><--quiet><--filter><name=demo>' ]

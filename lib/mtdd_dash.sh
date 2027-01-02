@@ -1038,6 +1038,59 @@ def buffers_section(data, me, dcs, prom):
     return out_buf
 
 
+def web_section(prom):
+    sessions = {}
+    for labels, value in prom.get("mtdd_web_sessions", []):
+        c = labels.get("carrier", "")
+        if c:
+            sessions[c] = int(value)
+    created = prom_scalar(prom, "mtdd_web_sessions_created_total")
+    streams = prom_scalar(prom, "mtdd_web_streams")
+    h3_conns = prom_scalar(prom, "mtdd_web_h3_connections_total")
+    h3_live = prom_scalar(prom, "mtdd_web_h3_connections")
+    cbytes = {}
+    for labels, value in prom.get("mtdd_web_carrier_bytes_total", []):
+        c = labels.get("carrier", "")
+        d = labels.get("direction", "")
+        if c and c != "none" and d in ("up", "down"):
+            cbytes.setdefault(c, {"up": 0, "down": 0})[d] += int(value)
+    if not sessions and not created and not h3_conns and not cbytes:
+        return []
+    out = [section("WEB")]
+    order = ("http3", "websocket", "https", "webrtc")
+    sess_parts = [f"{c} {num(sessions[c])}" for c in order if sessions.get(c)]
+    for c, v in sorted(sessions.items()):
+        if c not in order and v:
+            sess_parts.append(f"{c} {num(v)}")
+    wide = lambda label, val: "  " + GRAY + pad(clip(label, 18), 18) + RESET + clip(str(val), max(1, AVAIL - 18))
+    out.append(wide("сессии", ", ".join(sess_parts) if sess_parts else "0"))
+    summary = [("потоки", num(streams) if streams is not None else "0")]
+    h_streams = prom_scalar(prom, "mtdd_web_https_streams")
+    h_fb = prom_scalar(prom, "mtdd_web_https_stream_fallbacks_total")
+    if h_streams or h_fb:
+        summary.append(("HTTPS-потоки", f"{num(h_streams or 0)} / откатов {num(h_fb or 0)}"))
+    out += pairs(summary)
+    if h3_conns is not None or h3_live is not None:
+        h3_starts = prom_scalar(prom, "mtdd_web_http3_starts_total") or 0
+        h3_moves = prom_scalar(prom, "mtdd_web_http3_moves_total") or 0
+        h3_sent = prom_scalar(prom, "mtdd_web_h3_packets_sent_total") or 0
+        h3_lost = prom_scalar(prom, "mtdd_web_h3_packets_lost_total") or 0
+        h3_txt = f"{num(h3_live or 0)} активн. / {num(h3_conns or 0)} всего"
+        if h3_starts or h3_moves:
+            h3_txt += f" (старт {num(h3_starts)}, переход {num(h3_moves)})"
+        if h3_sent:
+            h3_txt += f", потери {h3_lost * 100.0 / h3_sent:.1f}%"
+        out.append(wide("HTTP/3", h3_txt))
+    tr_parts = []
+    for c in order:
+        b = cbytes.get(c)
+        if b and (b["down"] or b["up"]):
+            tr_parts.append(f"{c}: ↓{human(b['down'])} ↑{human(b['up'])}")
+    if tr_parts:
+        out += wrap_items(["трафик: " + tr_parts[0]] + tr_parts[1:])
+    return out
+
+
 def traffic_section(dcs):
     rx = sum(float(dc.get("rx_bytes_total", 0)) for dc in dcs)
     tx = sum(float(dc.get("tx_bytes_total", 0)) for dc in dcs)
@@ -1072,6 +1125,7 @@ def render(data, prom):
         out += ip_notes(data, history, prom)
         out += dynamics(rows, live)
         out += connections_section(data, prom)
+        out += web_section(prom)
         out += buffers_section(data, me, dcs, prom)
         out += me_section(me, dcs)
         out += traffic_section(dcs)
@@ -1085,6 +1139,7 @@ def render(data, prom):
             ("dyn", dynamics(rows, live)),
             ("DC", me_section(me, dcs)),
             ("conn", connections_section(data, prom)),
+            ("web", web_section(prom)),
             ("buf", buffers_section(data, me, dcs, prom)),
             ("traffic", traffic_section(dcs)),
             ("ip", ip_notes(data, history, prom)),

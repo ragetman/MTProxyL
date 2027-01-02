@@ -41,6 +41,10 @@ case "$*" in
         echo '[{"kind":"fq","root":true,"handle":"8001:","options":{}}]' > "$NET_TEST_ROOT/eth0.json" ;;
     "qdisc replace dev eth0 root fq_codel limit 9999 ecn")
         cp "$NET_TEST_ROOT/orig.json" "$NET_TEST_ROOT/eth0.json" ;;
+    "qdisc replace dev eth0 root fq timer_slack 1ms")
+        echo '[{"kind":"fq","root":true,"handle":"8002:","options":{"timer_slack":1000000}}]' > "$NET_TEST_ROOT/eth0.json" ;;
+    "qdisc change dev eth0 root fq timer_slack 10us"|"qdisc replace dev eth0 root fq timer_slack 10us")
+        echo '[{"kind":"fq","root":true,"handle":"8002:","options":{"timer_slack":10000}}]' > "$NET_TEST_ROOT/eth0.json" ;;
     *) echo "unexpected tc: $*" >&2; exit 1 ;;
 esac
 SH
@@ -347,5 +351,37 @@ rm "$t/fail-tc-nofq"
 grep -q 'sch_fq' "$t/nofq-tc.err" || fail 'нет предупреждения о sch_fq из tc'
 [ "$(cat "$t/proc/sys/net/core/somaxconn")" = 16384 ] || fail 'остальные sysctl не применились без sch_fq'
 _mtdd_net_worker stop || fail 'откат после пропуска sch_fq (tc)'
+
+
+# 3) mtdd 1.1.1: fq timer_slack 10us -> 1ms и mtdd --bbr-bursts on/off с откатом.
+fixture
+echo '[{"kind":"fq","root":true,"handle":"0:","options":{"timer_slack":10000}}]' > "$t/eth0.json"
+mkdir -p "$t/proc/sys/net/ipv4"
+printf 'bbr\n' > "$t/proc/sys/net/ipv4/tcp_congestion_control"
+cat > "$t/fake-mtdd" <<'MTDD'
+#!/bin/bash
+echo "$*" >> "$NET_TEST_ROOT/bbr.log"
+[ ! -e "$NET_TEST_ROOT/fail-bbr" ] || { echo "BTF unavailable" >&2; exit 1; }
+echo "registered mtdd_bbr"
+MTDD
+chmod +x "$t/fake-mtdd"
+MTDD_NET_BIN="$t/fake-mtdd" _mtdd_net_worker start || fail 'старт с fq timer_slack и bbr-bursts'
+grep -q '"timer_slack":1000000' "$t/eth0.json" || fail 'timer_slack 1ms не применён'
+grep -Fxq -- '--bbr-bursts on' "$t/bbr.log" || fail 'mtdd --bbr-bursts on не вызван'
+MTDD_NET_BIN="$t/fake-mtdd" _mtdd_net_worker status > "$t/bbr-status.log"
+grep -q 'timer_slack: 10us → 1ms' "$t/bbr-status.log" || fail 'нет fq timer_slack в статусе'
+grep -q 'mtdd_bbr (--bbr-bursts): включён' "$t/bbr-status.log" || fail 'нет mtdd_bbr в статусе'
+MTDD_NET_BIN="$t/fake-mtdd" _mtdd_net_worker stop || fail 'откат fq timer_slack и bbr-bursts'
+grep -q '"timer_slack":10000' "$t/eth0.json" || fail 'timer_slack 10us не восстановлен'
+grep -Fxq -- '--bbr-bursts off' "$t/bbr.log" || fail 'mtdd --bbr-bursts off не вызван'
+
+# Неподдерживаемый --bbr-bursts (старое ядро/бинарник) пропускается без ошибки.
+fixture
+printf 'bbr\n' > "$t/proc/sys/net/ipv4/tcp_congestion_control"
+touch "$t/fail-bbr"
+MTDD_NET_BIN="$t/fake-mtdd" _mtdd_net_worker start || fail 'пропуск bbr-bursts не должен ломать start'
+rm -f "$t/fail-bbr"
+grep -q '"bbr_bursts"' "$t/state/state.json" || fail 'пропуск bbr_bursts не записан'
+MTDD_NET_BIN="$t/fake-mtdd" _mtdd_net_worker stop || fail 'откат после пропуска bbr_bursts'
 
 echo 'OK mtdd_net'

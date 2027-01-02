@@ -520,7 +520,27 @@ export function WebPage() {
                           value={valueOf(p.key)}
                           webrtcSupported={params.some((x) => x.key === 'WEB_MTDD_RTC')}
                           rtcConfigured={reanimator ? valueOf('WEB_MTDD_RTC') !== 'off' : valueOf('WEB_MTDD_RTC').includes('@')}
-                          onChange={(v) => setEdits((e) => ({ ...e, [p.key]: v }))}
+                          http3Supported={params.some((x) => x.key === 'WEB_MTDD_H3')}
+                          h3Configured={(() => {
+                            const h3 = valueOf('WEB_MTDD_H3').trim();
+                            return h3 !== '' && h3 !== 'off';
+                          })()}
+                          nativeTlsActive={status.mtdd_native_tls ?? status.mtdd_direct_enabled ?? false}
+                          onChange={(v) =>
+                            setEdits((e) => {
+                              const next: Record<string, string> = { ...e, [p.key]: v };
+                              if (params.some((x) => x.key === 'WEB_MTDD_H3')) {
+                                const curH3 = (next.WEB_MTDD_H3 ?? valueOf('WEB_MTDD_H3')).trim();
+                                const hasH3 = v.split(',').includes('http3');
+                                if (hasH3 && (curH3 === '' || curH3 === 'off')) {
+                                  next.WEB_MTDD_H3 = '0.0.0.0:443';
+                                } else if (!hasH3 && curH3 !== '' && curH3 !== 'off') {
+                                  next.WEB_MTDD_H3 = 'off';
+                                }
+                              }
+                              return next;
+                            })
+                          }
                           disabled={saving || running}
                         />
                       ) : p.key === 'WEB_CARRIERS' ? (

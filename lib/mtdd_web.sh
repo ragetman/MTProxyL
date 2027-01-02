@@ -20,19 +20,144 @@ mtdd_supports() (
        | if $feature=="own_tls" then .own_tls={cert_path:"/cert.pem",key_path:"/key.pem",site:"127.0.0.1:15081"}
          elif $feature=="webrtc" then .web += {carriers:["websocket","webrtc"],rtc_listen:["0.0.0.0:443"],rtc_public_ip:"192.0.2.1"}
          elif $feature=="http2" then .web += {http2:true,tls_cert_path:"/cert.pem",tls_key_path:"/key.pem"}
+         elif $feature=="http3" then .web += {carriers:["websocket","http3","https"],h3_listen:["0.0.0.0:443"],tls_cert_path:"/cert.pem",tls_key_path:"/key.pem"}
          elif $feature=="carriers" then .web.carriers=["websocket","https"]
          else error("unknown feature") end' > "$probe" || return 1
     MTPROXYL_PROBE_TOKEN="" "$bin" --config "$probe" --check-config >/dev/null 2>&1
 )
 
+_mtdd_first_tcp_carrier() {
+    tr ',' '\n' <<< "${1:-}" | awk '/^(websocket|https)$/ {print; exit}'
+}
+
 _mtdd_carriers_filter() {
-    tr ',' '\n' <<< "$1" | awk '/^(websocket|https|webrtc)$/ && !seen[$0]++' | paste -sd, -
+    tr ',' '\n' <<< "$1" | awk '/^(http3|websocket|https|webrtc)$/ && !seen[$0]++' | paste -sd, -
 }
 
 _mtdd_carriers_valid() {
-    [[ "$1" =~ ^(websocket|https|webrtc)(,(websocket|https|webrtc)){0,2}$ ]] &&
-        [ "$1" = "$(_mtdd_carriers_filter "$1")" ] &&
-        { [[ "$1" != *webrtc* ]] || [[ "$1" =~ ^(webrtc,)?websocket(,|$) ]]; }
+    local tcp
+    [[ "$1" =~ ^(http3|websocket|https|webrtc)(,(http3|websocket|https|webrtc)){0,3}$ ]] || return 1
+    [ "$1" = "$(_mtdd_carriers_filter "$1")" ] || return 1
+    tcp=$(_mtdd_first_tcp_carrier "$1")
+    [ -n "$tcp" ] || return 1
+    if [[ "$1" == *webrtc* ]]; then
+        [ "$tcp" = websocket ] || return 1
+    fi
+    return 0
+}
+
+_mtdd_h3_default_listen() {
+    if [ -n "${PROXY_BIND_IP:-}" ] && validate_ip_literal "$PROXY_BIND_IP" 2>/dev/null; then
+        printf '%s:443\n' "$PROXY_BIND_IP"
+    else
+        printf '0.0.0.0:443\n'
+    fi
+}
+
+_mtdd_h3_json() {
+    python3 -I - "$1" <<'PYH3'
+import ipaddress, json, sys
+try:
+    items = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
+    if not 1 <= len(items) <= 4:
+        raise ValueError()
+    parsed = []
+    for item in items:
+        host, port = item.split(":")
+        addr = ipaddress.IPv4Address(host)
+        if addr.is_multicast or addr.is_reserved or not port.isdecimal() or not 1 <= int(port) <= 65535:
+            raise ValueError()
+        p = int(port)
+        for oh, op in parsed:
+            if op == p and (oh == addr or oh.is_unspecified or addr.is_unspecified):
+                raise ValueError()
+        parsed.append((addr, p))
+    print(json.dumps({"h3_listen": [f"{a}:{p}" for a, p in parsed]}))
+except ValueError:
+    sys.exit("HTTP/3: нужно 1–4 непересекающихся адреса IPv4:порт через запятую (например 0.0.0.0:443)")
+PYH3
+}
+
+_mtdd_valid_h3() {
+    case "$1" in ""|off|auto) return 0 ;; esac
+    _mtdd_h3_json "$1" >/dev/null
+}
+
+# Проверяет DNS-запись типа HTTPS (65) на наличие ALPN h3: yes, no или unknown.
+_mtdd_https_dns_record() {
+    python3 -I - "$1" <<'PYDNS' 2>/dev/null || echo unknown
+import os, re, secrets, socket, struct, sys
+host = sys.argv[1]
+server = os.environ.get("MTDD_DNS_SERVER")
+if server:
+    address, port = server.rsplit(":", 1)
+    servers = [(address, int(port))]
+else:
+    text = open("/etc/resolv.conf").read()
+    servers = [(a, 53) for a in re.findall(r"^\s*nameserver\s+(\S+)", text, re.M)][:3]
+number = secrets.token_bytes(2)
+name = b"".join(bytes([len(p)]) + p.encode() for p in host.rstrip(".").split(".")) + b"\0"
+query = number + struct.pack(">HHHHH", 0x0100, 1, 0, 0, 0) + name + struct.pack(">HH", 65, 1)
+def skip(data, at):
+    while True:
+        size = data[at]
+        if size == 0:
+            return at + 1
+        if size >= 0xC0:
+            return at + 2
+        at += size + 1
+for address in servers:
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in address[0] else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(2)
+            s.connect(address)
+            s.send(query)
+            data = s.recv(4096)
+        flags, questions, answers = struct.unpack(">HHH", data[2:8])
+        if data[:2] != number or flags & 0x0200 or flags & 15 not in (0, 3):
+            continue
+        at = 12
+        for _ in range(questions):
+            at = skip(data, at) + 4
+        found = False
+        for _ in range(answers):
+            at = skip(data, at)
+            kind, _, _, size = struct.unpack(">HHIH", data[at:at + 10])
+            at += 10
+            found = found or (kind == 65 and b"\x02h3" in data[at:at + size])
+            at += size
+    except (OSError, IndexError, struct.error):
+        continue
+    print("yes" if found else "no")
+    break
+else:
+    print("unknown")
+PYDNS
+}
+
+_mtdd_h3_udp_holder() {
+    local _port="${1:-443}" _unit=""
+    command -v ss >/dev/null 2>&1 || return 0
+    _unit="${MTDD_MGR_SERVICE:-mtdd}"
+    ss -Hulnp "sport = :${_port}" 2>/dev/null \
+        | sed -nE 's/.*users:\(\("([^"]+)".*/\1/p' \
+        | grep -vxE "mtdd|${_unit}" | head -n 1 || true
+}
+
+_mtdd_h3_hints() {
+    local _host _ports _rec
+    _host=$(web_domain 2>/dev/null || true)
+    _ports=$(tr ',' '\n' <<< "${WEB_MTDD_H3:-0.0.0.0:443}" | awk -F: 'NF>=2 && $NF~/^[0-9]+$/ {print $NF}' | sort -nu | paste -sd, -)
+    log_info "HTTP/3: откройте UDP-порт(ы) ${_ports:-443} во внешнем firewall (только IPv4)"
+    if [ -n "$_host" ]; then
+        _rec=$(_mtdd_https_dns_record "$_host")
+        if [ "$_rec" = yes ]; then
+            log_success "DNS-запись HTTPS с h3 для ${_host} найдена"
+        else
+            log_warn "HTTP/3: добавьте домену ${_host} DNS-запись типа HTTPS (для iOS и десктопа при недоступности TCP):"
+            echo "    имя ${_host} · приоритет 1 · цель . · значение alpn=\"h3,h2\""
+        fi
+    fi
 }
 
 _mtdd_web_transport() {
@@ -50,17 +175,22 @@ _mtdd_web_transport() {
     if [ -z "$list" ]; then
         if [ "$first" = https ]; then list=https; else list=websocket,https; fi
     fi
-    # В Manager один старый список из settings.conf не включает UDP.
-    local rtc="${WEB_MTDD_RTC:-}"
+    # В Manager один старый список из settings.conf не включает UDP (WebRTC / HTTP/3).
+    local rtc="${WEB_MTDD_RTC:-}" h3="${WEB_MTDD_H3:-}"
     if mtdd_mgr_active && [[ "$rtc" != *@* ]]; then rtc=off; fi
+    if mtdd_mgr_active && [ -z "$h3" ]; then h3=off; fi
     if [[ "$list" == *webrtc* ]] && { [ "$rtc" = off ] || ! mtdd_supports webrtc; }; then
         list=$(tr ',' '\n' <<< "$list" | grep -vx webrtc | paste -sd, -)
     fi
+    if [[ "$list" == *http3* ]] && { [ "$h3" = off ] || ! mtdd_supports http3 || ! web_mtdd_native_tls; }; then
+        list=$(tr ',' '\n' <<< "$list" | grep -vx http3 | paste -sd, -)
+    fi
+    [ -n "$list" ] || list=websocket,https
     if mtdd_supports carriers; then
         jq -nc --arg list "$list" '{carriers:($list|split(","))}'
     else
-        tcp="${list#webrtc,}"
-        jq -nc --arg first "${tcp%%,*}" '{carrier:$first}'
+        tcp=$(_mtdd_first_tcp_carrier "$list")
+        jq -nc --arg first "${tcp:-websocket}" '{carrier:$first}'
     fi
 }
 
@@ -94,7 +224,7 @@ _mtdd_valid_rtc() {
 }
 
 _mtdd_transport_options() {
-    local transport="$1" rtc='{}' h2="${WEB_MTDD_HTTP2:-auto}"
+    local transport="$1" rtc='{}' h3='{}' h2="${WEB_MTDD_HTTP2:-auto}" h3_spec="${WEB_MTDD_H3:-}"
     if [ "$h2" != auto ] && mtdd_supports http2; then
         if [ "$h2" = true ] && ! web_mtdd_native_tls; then
             echo "mtdd: HTTP/2 требует встроенного TLS" >&2; return 1
@@ -108,16 +238,95 @@ _mtdd_transport_options() {
                rtc=$(_mtdd_rtc_json "$WEB_MTDD_RTC") || return 1
            fi ;;
     esac
-    jq -c --argjson rtc "$rtc" '. + $rtc' <<< "$transport"
+    if [[ "$transport" == *http3* ]] && mtdd_supports http3; then
+        if ! web_mtdd_native_tls; then
+            echo "mtdd: HTTP/3 требует встроенного TLS (включите прямой WEB/TLS или задайте сертификат)" >&2; return 1
+        fi
+        case "$h3_spec" in
+            ""|off) ;;
+            auto)
+                if mtdd_mgr_active; then
+                    h3=$(_mtdd_h3_json "$(_mtdd_h3_default_listen)") || return 1
+                fi ;;
+            *)
+                h3=$(_mtdd_h3_json "$h3_spec") || return 1 ;;
+        esac
+    fi
+    if [ "$rtc" != '{}' ] && [ "$h3" != '{}' ]; then
+        local _dup_port
+        _dup_port=$(jq -rn --argjson r "$rtc" --argjson h "$h3" '
+            [($r.rtc_listen // [])[] | split(":")[-1]] as $rp |
+            [($h.h3_listen // [])[] | split(":")[-1]] | map(select(. as $p | $rp | index($p))) | first // empty')
+        if [ -n "$_dup_port" ]; then
+            echo "mtdd: HTTP/3 и WebRTC не могут делить UDP-порт ${_dup_port}; перенесите WebRTC на другой порт, например 3478" >&2
+            return 1
+        fi
+    fi
+    jq -c --argjson rtc "$rtc" --argjson h3 "$h3" '. + $rtc + $h3' <<< "$transport"
+}
+
+_mtdd_carriers_place_http3() {
+    local pos="$1" base="${2:-}" tcp
+    local -a items=() out=()
+    base=$(tr ',' '\n' <<< "$base" | awk '/^(websocket|https|webrtc)$/ && !seen[$0]++' | paste -sd, -)
+    if [ -z "$base" ] || ! _mtdd_carriers_valid "$base"; then
+        base=websocket,https
+    fi
+    IFS=',' read -ra items <<< "$base"
+    if [ "$pos" = first ]; then
+        out=(http3 "${items[@]}")
+    else
+        tcp=$(_mtdd_first_tcp_carrier "$base")
+        local placed=false item
+        for item in "${items[@]}"; do
+            out+=("$item")
+            if [ "$placed" = false ] && [ "$item" = "$tcp" ]; then
+                out+=(http3)
+                placed=true
+            fi
+        done
+        [ "$placed" = true ] || out+=(http3)
+    fi
+    local IFS=,
+    printf '%s\n' "${out[*]}"
 }
 
 mtdd_transport_command() {
     web_is_mtdd || { log_error "Нужен движок mtdd"; return 1; }
     local kind="$1" value="${2:-}" list="${4:-websocket,https,webrtc}"
-    [[ "$kind:$value" == webrtc:off ]] || mtdd_supports "$kind" || { log_error "В этой сборке mtdd нет $kind"; return 1; }
+    [[ "$kind:$value" == webrtc:off || "$kind:$value" == http3:off ]] \
+        || mtdd_supports "$kind" || { log_error "В этой сборке mtdd нет $kind"; return 1; }
     case "$kind:$value" in
         http2:on) web_set_param WEB_MTDD_HTTP2 true ;;
         http2:off) web_set_param WEB_MTDD_HTTP2 false ;;
+        http3:off)
+            web_set_param WEB_MTDD_H3 off ;;
+        http3:first|http3:fallback|http3:on)
+            local _pos="$value" _listen="${3:-}" _holder _p
+            [ "$_pos" = on ] && _pos=fallback
+            if ! web_mtdd_native_tls && ! mtdd_web_direct_requested; then
+                log_error "HTTP/3 требует встроенного TLS mtdd — включите прямой WEB/TLS (mtproxyl web direct on) или задайте сертификат (mtproxyl web tls)"
+                return 1
+            fi
+            if [ -z "$_listen" ]; then
+                case "${WEB_MTDD_H3:-}" in
+                    ""|off|auto) _listen=$(_mtdd_h3_default_listen) ;;
+                    *) _listen="$WEB_MTDD_H3" ;;
+                esac
+            fi
+            _mtdd_h3_json "$_listen" >/dev/null || return 1
+            while IFS= read -r _p; do
+                [ -n "$_p" ] || continue
+                _holder=$(_mtdd_h3_udp_holder "$_p")
+                if [ -n "$_holder" ]; then
+                    log_error "UDP-порт ${_p} занят программой ${_holder}"
+                    return 1
+                fi
+            done < <(tr ',' '\n' <<< "$_listen" | awk -F: 'NF>=2 {print $NF}' | sort -u)
+            WEB_CARRIERS=$(_mtdd_carriers_place_http3 "$_pos" "${WEB_CARRIERS:-}")
+            WEB_CARRIER=$(_mtdd_first_tcp_carrier "$WEB_CARRIERS")
+            web_set_param WEB_MTDD_H3 "$_listen" || return 1
+            _mtdd_h3_hints ;;
         webrtc:off)
             web_set_param WEB_MTDD_RTC off ;;
         webrtc:on)
@@ -125,7 +334,7 @@ mtdd_transport_command() {
             _mtdd_rtc_json "${3:-}" >/dev/null || return 1
             WEB_CARRIERS="$list"; WEB_CARRIER=websocket
             web_set_param WEB_MTDD_RTC "${3:-}" ;;
-        *) log_error "mtproxyl web http2 on|off или web webrtc on IPv4@IPv4:порт[,IPv4:порт] [порядок] | off"; return 1 ;;
+        *) log_error "mtproxyl web http2 on|off | web http3 first|fallback [IPv4:порт,...] | off | web webrtc on IPv4@IPv4:порт[,IPv4:порт] [порядок] | off"; return 1 ;;
     esac
 }
 
@@ -288,8 +497,8 @@ engine_web_restore() {
         case "${WEB_CARRIER:-websocket}" in https|websocket) ;; *) WEB_CARRIER=websocket ;; esac
         WEB_CARRIERS=$(_mtdd_carriers_filter "${WEB_CARRIERS:-}")
         if [ -n "$WEB_CARRIERS" ]; then
-            local tcp="${WEB_CARRIERS#webrtc,}"
-            WEB_CARRIER="${tcp%%,*}"
+            local tcp; tcp=$(_mtdd_first_tcp_carrier "$WEB_CARRIERS")
+            [ -z "$tcp" ] || WEB_CARRIER="$tcp"
         fi
         WEB_SECRET_MODE=dd
         WEB_DEBUG=false; WEB_DEBUG_SIDEBAND=false
@@ -345,7 +554,9 @@ mtdd_web_target_write() {
     jq --argjson defaults "$_defaults" --argjson port "$(web_target_public_port)" \
         --argjson private "${WEB_MTPROXY_PORT:-15443}" \
         --argjson shared "$(web_layout_is_split && echo false || echo true)" '
-        .web = ((.web // {} | del(.base_path,.carrier,.carriers) | if (($defaults.carriers // []) | index("webrtc")) then . else del(.rtc_listen,.rtc_public_ip) end) + $defaults + {enabled:true}) |
+        .web = ((.web // {} | del(.base_path,.carrier,.carriers)
+            | if (($defaults.carriers // []) | index("webrtc")) then . else del(.rtc_listen,.rtc_public_ip) end
+            | if (($defaults.carriers // []) | index("http3")) then . else del(.h3_listen) end) + $defaults + {enabled:true}) |
         .modes = (((.modes // ["ee"]) | map(select(. != "web"))) + ["web"]) |
         if $shared then .proxy_host="127.0.0.1" | .proxy_port=$private | .public_port=$port |
             .proxy_protocol=true | .proxy_protocol_allow=["127.0.0.1/32","::1/128"] else . end' \
@@ -377,7 +588,7 @@ mtdd_web_target_status() {
         secret_mode:"dd",base_path:(.web.base_path//""),base_path_saved:(.web.base_path//""),path_supported:true,
         hosts_supported:true,public_port:(.public_port//.proxy_port),proxy_port:.proxy_port,
         listen_port:0,tls_port:0,mtproxy_port:0,layout:"target",decoy_mode:"http_upstream",decoy_dir:"",
-        debug:false,sideband:false,problems:"",haproxy_ready:false,haproxy_cert:"",public_addr:(.public_host//"")}' "$DETECTED_CONFIG_PATH"
+        debug:false,sideband:false,problems:"",haproxy_ready:false,haproxy_cert:"",public_addr:(.public_host//""),mtdd_native_tls:((.web.tls_cert_path//"")!="" and (.web.tls_key_path//"")!="")}' "$DETECTED_CONFIG_PATH"
 }
 
 mtdd_web_direct_requested() {

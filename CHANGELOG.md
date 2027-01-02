@@ -4,6 +4,18 @@
 
 Все изменения проекта документируются в этом файле.
 
+## v1.9.10 — в разработке
+
+- Поддержка **mtdd 1.1.1** (обновление через `mtproxyl engine update main` или `mtproxyl engine update 1.1.1` и безопасный откат на более ранние сборки):
+  - **HTTP/3 (UDP) для WEB-прокси**: добавлены проверка `mtdd_supports http3`, параметр `WEB_MTDD_H3` (`IPv4:порт[,...]`, `auto`, `off`), поддержка `http3` в любой позиции `WEB_CARRIERS`, команды `mtproxyl web http3 first|fallback [IPv4:порт,...] | off`, пункт в меню WEB Proxy, аргумент установщика `--mtdd-h3` (включая `argsgen` и `migrate`), проверка занятости UDP-порта и DNS-записи `HTTPS` (`alpn="h3,h2"`), а также автоматическое открытие UDP-портов `web.h3_listen` в таблице лимитера `lib/nft.sh`.
+  - **Сетевая оптимизация `lib/mtdd_net.sh`**: к очередям `fq` применяется `timer_slack 1ms` (с откатом на `10us` при отключении профиля), при активном `bbr` и поддержке ядра/сборки включается `mtdd_bbr` (`mtdd --bbr-bursts on|off`) с запуском `mtproxyl-mtdd-net.service` до службы движка и аккуратным пропуском на старых ядрах/сборках.
+  - **Экспертный каталог и дашборд**: в `lib/mtdd_expert.sh` добавлены `web.h3_listen` и `web.trace_socket` и обновлён `web.carriers`; в `lib/mtdd_dash.sh` добавлена секция метрик WEB с распределением сессий и трафика по транспортам (`http3`, `websocket`, `https`, `webrtc`), статистикой HTTP/3 и потоков HTTPS.
+
+### Панель 1.5.6
+
+- В разделе «WEB Proxy» для `mtdd 1.1.1+` добавлен транспорт `http3` в переключателях и стрелках приоритета `WEB_CARRIERS` (в любом месте списка с защитой от отключения последнего TCP-транспорта), автоподстановка `WEB_MTDD_H3`, предупреждение при выключенном встроенном TLS mtdd и подсказка про UDP 443 и DNS-запись `HTTPS`.
+- Обновлены каталоги параметров поиска и конструктора установки (`--mtdd-h3`, `WEB_MTDD_H3`, `web.h3_listen`, `web.trace_socket`).
+
 ## v1.9.9 — 29.12.2026
 
 - В модуле обслуживания сертификатов (`lib/certs.sh`) команды `mtproxyl certs check` (кнопка «Проверить продление (dry-run)» в панели) и `mtproxyl certs renew [--force]` теперь запускают `certbot renew` только для собственных сертификатов Let's Encrypt MTProxyL (Selfmask, WEB Proxy и отдельная копия панели) по `--cert-name` с флагами `--no-directory-hooks --disable-renew-updates --no-random-sleep-on-renew`, не затрагивая чужие домены и системный `nginx` и без случайной многоминутной задержки при запуске из панели.

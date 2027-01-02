@@ -338,12 +338,16 @@ elif "web" in c:
         c["web"].pop("carrier", None)
     if "modes" in c:
         c["modes"] = [m for m in c["modes"] if m != "web"] or ["ee"]
-# rtc_listen без явного выбора WebRTC меняет приоритет в mtdd. tune.json сохраняем.
-if "web" in c and (not c["web"].get("enabled") or "webrtc" not in c["web"].get("carriers", [])):
+# rtc_listen и h3_listen без явного выбора транспорта меняют приоритет/слушают UDP. tune.json сохраняем.
+if "web" in c:
     web = c["web"]
-    for key in list(web):
-        if key.startswith(("rtc_", "max_rtc_")):
-            del web[key]
+    carriers = web.get("carriers") or []
+    if not web.get("enabled") or "webrtc" not in carriers:
+        for key in list(web):
+            if key.startswith(("rtc_", "max_rtc_")):
+                del web[key]
+    if not web.get("enabled") or "http3" not in carriers:
+        web.pop("h3_listen", None)
     if not web.get("enabled"):
         web.pop("carriers", None)
 if e["MG_OWN_DIR"]:
@@ -391,9 +395,20 @@ generate_mtdd_config() {
         _why=$(MTDD_BIN="${MTDD_MGR_CHECK_BIN:-$MTDD_MGR_BIN}" MTDD_CONFIG="$_cand" MTDD_ENV_FILE="$MTDD_MGR_ENV" \
             python3 -I -c "$(_mtdd_py_src)" cfg-check "$_cand" 2>&1) && { _ok=true; break; }
         _why="${_why:-проверка не прошла}"
-        # При откате на 1.0.2 даже http2=false не распознаётся. Оригинал остаётся в tune.json.
+        # При откате на старый mtdd опции http2/h3_listen/trace_socket не распознаются. Оригинал остаётся в tune.json.
         if [[ "$_why" == *"unknown web option: http2" ]] && jq -e '.web | has("http2")' "$_cand" >/dev/null; then
             jq 'del(.web.http2)' "$_cand" > "${_cand}.n" && mv -f "${_cand}.n" "$_cand" ||
+                { rm -f "$_cand" "${_cand}.n"; log_error "Не удалось адаптировать конфиг WEB"; return 1; }
+            continue
+        fi
+        if { [[ "$_why" == *"unknown web option: h3_listen"* ]] || [[ "$_why" == *"requires a build with MTDD_HTTP3"* ]] || [[ "$_why" == *"must be \"websocket\", \"https\" or \"webrtc\""* ]]; } \
+           && jq -e '(.web | has("h3_listen")) or ((.web.carriers // []) | index("http3") != null)' "$_cand" >/dev/null; then
+            jq 'del(.web.h3_listen) | if .web.carriers then .web.carriers |= map(select(. != "http3")) else . end' "$_cand" > "${_cand}.n" && mv -f "${_cand}.n" "$_cand" ||
+                { rm -f "$_cand" "${_cand}.n"; log_error "Не удалось адаптировать конфиг WEB"; return 1; }
+            continue
+        fi
+        if [[ "$_why" == *"unknown web option: trace_socket"* ]] && jq -e '.web | has("trace_socket")' "$_cand" >/dev/null; then
+            jq 'del(.web.trace_socket)' "$_cand" > "${_cand}.n" && mv -f "${_cand}.n" "$_cand" ||
                 { rm -f "$_cand" "${_cand}.n"; log_error "Не удалось адаптировать конфиг WEB"; return 1; }
             continue
         fi

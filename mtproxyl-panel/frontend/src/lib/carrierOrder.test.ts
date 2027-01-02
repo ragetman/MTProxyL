@@ -18,69 +18,83 @@ function assertDeepEqual(actual: unknown, expected: unknown, label?: string) {
   }
 }
 
-// Все 15 непустых перестановок {websocket, https, webrtc} против правил _mtdd_carriers_valid.
-const valid = new Set([
-  'websocket',
-  'https',
-  'websocket,https',
-  'https,websocket',
-  'websocket,webrtc',
-  'webrtc,websocket',
-  'websocket,https,webrtc',
-  'websocket,webrtc,https',
-  'webrtc,websocket,https',
-]);
-const all: MtddCarrier[] = ['websocket', 'https', 'webrtc'];
+// Все 64 непустых перестановки {http3, websocket, https, webrtc} против правил mtdd 1.1.1 src/config.cpp.
+function expectedValid(p: readonly MtddCarrier[]): boolean {
+  const firstTcp = p.find((c) => c === 'websocket' || c === 'https');
+  if (!firstTcp) return false;
+  if (p.includes('webrtc') && firstTcp !== 'websocket') return false;
+  return true;
+}
+
+const all: MtddCarrier[] = ['http3', 'websocket', 'https', 'webrtc'];
 const perms: MtddCarrier[][] = [];
-for (const a of all) {
-  perms.push([a]);
-  for (const b of all) {
-    if (b === a) continue;
-    perms.push([a, b]);
-    for (const c of all) {
-      if (c === a || c === b) continue;
-      perms.push([a, b, c]);
+function gen(cur: MtddCarrier[]) {
+  if (cur.length > 0) perms.push([...cur]);
+  if (cur.length === all.length) return;
+  for (const item of all) {
+    if (!cur.includes(item)) {
+      cur.push(item);
+      gen(cur);
+      cur.pop();
     }
   }
 }
+gen([]);
+assertDeepEqual(perms.length, 64, 'permutation count');
 for (const p of perms) {
-  const key = p.join(',');
-  assertDeepEqual(isValidMtddCarriers(p), valid.has(key), `valid(${key})`);
+  assertDeepEqual(isValidMtddCarriers(p), expectedValid(p), `valid(${p.join(',')})`);
 }
 assertDeepEqual(isValidMtddCarriers([]), false, 'empty invalid');
 assertDeepEqual(isValidMtddCarriers(['websocket', 'websocket']), false, 'duplicate invalid');
+assertDeepEqual(isValidMtddCarriers(['http3']), false, 'http3-only invalid');
+assertDeepEqual(isValidMtddCarriers(['http3', 'webrtc']), false, 'http3+webrtc without tcp invalid');
 
 assertDeepEqual(parseMtddCarriers(''), ['websocket', 'https']);
 assertDeepEqual(parseMtddCarriers('https,websocket'), ['https', 'websocket']);
-assertDeepEqual(parseMtddCarriers('websocket,https,webrtc'), ['websocket', 'https', 'webrtc']);
-assertDeepEqual(parseMtddCarriers('https,websocket,webrtc'), ['websocket', 'https', 'webrtc']);
+assertDeepEqual(parseMtddCarriers('http3,websocket,https'), ['http3', 'websocket', 'https']);
+assertDeepEqual(parseMtddCarriers('http3,websocket,https,webrtc'), ['http3', 'websocket', 'https', 'webrtc']);
+assertDeepEqual(parseMtddCarriers('http3,https,websocket,webrtc'), ['http3', 'websocket', 'https', 'webrtc']);
+assertDeepEqual(parseMtddCarriers('http3'), ['websocket', 'http3']);
 assertDeepEqual(parseMtddCarriers('websocket-lanes,https'), ['https']);
 
-// Включение webrtc из https-only или https,websocket поднимает websocket в начало.
-assertDeepEqual(toggleMtddCarrier(['https'], 'webrtc'), ['websocket', 'https', 'webrtc']);
-assertDeepEqual(toggleMtddCarrier(['https', 'websocket'], 'webrtc'), ['websocket', 'https', 'webrtc']);
-assertDeepEqual(toggleMtddCarrier(['websocket'], 'webrtc'), ['websocket', 'webrtc']);
-assertDeepEqual(toggleMtddCarrier(['websocket', 'https'], 'webrtc'), ['websocket', 'https', 'webrtc']);
+// Включение http3 ставит его запасным сразу после основного TCP-транспорта, затем стрелка ↑ делает первым.
+assertDeepEqual(toggleMtddCarrier(['websocket', 'https'], 'http3'), ['websocket', 'http3', 'https']);
+assertDeepEqual(moveMtddCarrier(['websocket', 'http3', 'https'], 1, -1), ['http3', 'websocket', 'https']);
+assertDeepEqual(moveMtddCarrier(['websocket', 'http3', 'https'], 1, 1), ['websocket', 'https', 'http3']);
+assertDeepEqual(toggleMtddCarrier(['https'], 'http3'), ['https', 'http3']);
+assertDeepEqual(toggleMtddCarrier(['http3', 'websocket', 'https'], 'http3'), ['websocket', 'https']);
 
-// Нельзя выключить последний транспорт и нельзя выключить websocket при активном webrtc.
+// Включение webrtc из https-only или http3,https ставит websocket перед https, сохраняя http3.
+assertDeepEqual(toggleMtddCarrier(['https'], 'webrtc'), ['websocket', 'https', 'webrtc']);
+assertDeepEqual(toggleMtddCarrier(['http3', 'https'], 'webrtc'), ['http3', 'websocket', 'https', 'webrtc']);
+assertDeepEqual(toggleMtddCarrier(['https', 'websocket'], 'webrtc'), ['websocket', 'https', 'webrtc']);
+assertDeepEqual(toggleMtddCarrier(['http3', 'websocket'], 'webrtc'), ['http3', 'websocket', 'webrtc']);
+
+// Нельзя выключить последний TCP-транспорт и нельзя выключить websocket при активном webrtc.
 assertDeepEqual(canToggleMtddCarrier(['websocket'], 'websocket'), false);
-assertDeepEqual(canToggleMtddCarrier(['https'], 'https'), false);
-assertDeepEqual(canToggleMtddCarrier(['websocket', 'https'], 'websocket'), true);
-assertDeepEqual(toggleMtddCarrier(['websocket', 'https'], 'websocket'), ['https']);
-assertDeepEqual(canToggleMtddCarrier(['websocket', 'https', 'webrtc'], 'websocket'), false);
-assertDeepEqual(toggleMtddCarrier(['websocket', 'https', 'webrtc'], 'webrtc'), ['websocket', 'https']);
+assertDeepEqual(canToggleMtddCarrier(['http3', 'websocket'], 'websocket'), false);
+assertDeepEqual(canToggleMtddCarrier(['http3', 'https'], 'https'), false);
+assertDeepEqual(canToggleMtddCarrier(['http3', 'websocket', 'https'], 'websocket'), true);
+assertDeepEqual(canToggleMtddCarrier(['http3', 'websocket', 'https', 'webrtc'], 'websocket'), false);
+assertDeepEqual(
+  mtddCarrierLockReason(['http3', 'websocket'], 'websocket'),
+  'Нужен хотя бы один TCP-транспорт (websocket или https)',
+);
 assertDeepEqual(mtddCarrierLockReason(['websocket'], 'websocket'), 'Должен остаться хотя бы один транспорт');
 assertDeepEqual(mtddCarrierLockReason(['websocket', 'https', 'webrtc'], 'websocket'), 'WebSocket нужен, пока включён WebRTC');
-assertDeepEqual(mtddCarrierLockReason(['websocket', 'https'], 'websocket'), null);
+assertDeepEqual(mtddCarrierLockReason(['http3', 'websocket', 'https'], 'http3'), null);
 
-// Перестановки с webrtc допускают только допустимые позиции, но позволяют обойти все 3 порядка.
+// Стрелки с http3 и webrtc.
 assertDeepEqual(canMoveMtddCarrier(['websocket', 'https', 'webrtc'], 1, -1), false);
 assertDeepEqual(moveMtddCarrier(['websocket', 'https', 'webrtc'], 2, -1), ['websocket', 'webrtc', 'https']);
 assertDeepEqual(moveMtddCarrier(['websocket', 'webrtc', 'https'], 1, -1), ['webrtc', 'websocket', 'https']);
-assertDeepEqual(canMoveMtddCarrier(['webrtc', 'websocket', 'https'], 1, 1), false);
-assertDeepEqual(canMoveMtddCarrier(['webrtc', 'websocket', 'https'], 2, -1), false);
-assertDeepEqual(moveMtddCarrier(['websocket', 'https'], 1, -1), ['https', 'websocket']);
+assertDeepEqual(moveMtddCarrier(['webrtc', 'websocket', 'http3', 'https'], 2, -1), ['webrtc', 'http3', 'websocket', 'https']);
+assertDeepEqual(moveMtddCarrier(['webrtc', 'http3', 'websocket', 'https'], 1, -1), ['http3', 'webrtc', 'websocket', 'https']);
 
-assertDeepEqual(mtddAvailableCarriers(['websocket', 'https'], false), ['websocket', 'https']);
-assertDeepEqual(mtddAvailableCarriers(['websocket', 'https'], true), ['websocket', 'https', 'webrtc']);
-assertDeepEqual(mtddAvailableCarriers(['websocket', 'webrtc'], false), ['websocket', 'https', 'webrtc']);
+assertDeepEqual(mtddAvailableCarriers(['websocket', 'https'], false, false), ['websocket', 'https']);
+assertDeepEqual(mtddAvailableCarriers(['websocket', 'https'], false, true), ['http3', 'websocket', 'https']);
+assertDeepEqual(mtddAvailableCarriers(['websocket', 'https'], true, false), ['websocket', 'https', 'webrtc']);
+assertDeepEqual(mtddAvailableCarriers(['websocket', 'https'], true, true), ['http3', 'websocket', 'https', 'webrtc']);
+assertDeepEqual(mtddAvailableCarriers(['http3', 'websocket'], false, false), ['http3', 'websocket', 'https']);
+
+console.log('carrierOrder tests OK');

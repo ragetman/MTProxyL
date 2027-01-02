@@ -291,6 +291,7 @@ tui_web_menu() {
                 echo -e "       ${DIM}mtdd принимает :443. Сертификат WEB подставляется автоматически.${NC}"
             fi
             mtdd_supports http2 && _tui_web_item http2 "${CYAN}" "HTTP/2 на своём TLS (${WEB_MTDD_HTTP2:-auto})"
+            mtdd_supports http3 && _tui_web_item http3 "${CYAN}" "HTTP/3 по UDP (${WEB_MTDD_H3:-off})"
             mtdd_supports webrtc && _tui_web_item webrtc "${CYAN}" "WebRTC для Android (${WEB_MTDD_RTC:-off})"
         else
             _tui_web_item expert_or_debug "${CYAN}" "Диагностика /web-status    ${DIM}($([ "${WEB_DEBUG:-false}" = "true" ] && echo "включена" || echo "выключена"))${NC}"
@@ -418,6 +419,19 @@ tui_web_menu() {
             http2)
                 web_is_mtdd && mtdd_supports http2 || continue
                 if [ "${WEB_MTDD_HTTP2:-auto}" = true ]; then mtdd_transport_command http2 off; else mtdd_transport_command http2 on; fi
+                press_any_key ;;
+            http3)
+                web_is_mtdd && mtdd_supports http3 || continue
+                local h3_mode h3_addr=""
+                echo -e "  ${DIM}Режимы: fallback (после WebSocket), first (основным), off (выключить)${NC}"
+                read_line h3_mode "  Режим HTTP/3 [fallback/first/off]: " "fallback"
+                case "$h3_mode" in
+                    off) mtdd_transport_command http3 off ;;
+                    first|fallback|on)
+                        read_line h3_addr "  UDP-адрес(а) IPv4:порт (пусто — $(_mtdd_h3_default_listen)): " ""
+                        mtdd_transport_command http3 "$h3_mode" "$h3_addr" ;;
+                    *) log_error "Укажите fallback, first или off" ;;
+                esac
                 press_any_key ;;
             webrtc)
                 web_is_mtdd && mtdd_supports webrtc || continue

@@ -636,6 +636,7 @@ mtproxyl install --mode manager --engine mtdd --mtdd-channel main \
 | `--mtdd-web-direct` | `yes`, `no` | `no` | mtdd принимает WEB/TLS на 443. Нужны `shared`, управляемый фронтенд и при совместной работе с MTProto включённая маскировка. Заглушку и ACME обслуживает `--front`, по умолчанию nginx. |
 | `--mtdd-http2` | `yes`, `no` | авто | Управляет HTTP/2 во встроенном TLS mtdd. |
 | `--mtdd-rtc` | `off`, `auto` или `IPv4@IPv4:порт[,IPv4:порт]` | выключено | WebRTC для Android, до четырёх UDP-адресов с разными портами. Если задаёте `--web-carriers`, укажите `webrtc` последним. |
+| `--mtdd-h3` | `off`, `auto`, `first`, `fallback` или `IPv4:порт[,IPv4:порт]` | выключено | HTTP/3 (UDP, mtdd 1.1.1+) на встроенном TLS mtdd, до четырёх непересекающихся IPv4:порт. `first` ставит `http3` первым, `fallback` — сразу после `websocket`. |
 
 **Прокси**
 
@@ -1143,8 +1144,8 @@ NAPI: `napi_defer_hard_irqs=2` и `gro_flush_timeout=1000000` нс (1 мс), т�
 
 Профиль поднимает `net.core.netdev_budget` до 600 и `net.core.netdev_budget_usecs`
 до 8000, если значения были ниже, и задаёт `net.core.default_qdisc = fq`. На интерфейсах маршрутов по умолчанию
-`tc` заменяет `fq_codel` и `pfifo_fast` на `fq`. У многоканального `mq` меняются
-только дочерние очереди. Шейперы HTB сохраняются. Для уже включённого профиля
+`tc` заменяет `fq_codel` и `pfifo_fast` на `fq` и выставляет очередям `fq` `timer_slack 1ms` (с возвратом к `10us` при отключении). У многоканального `mq` меняются
+только дочерние очереди. Шейперы HTB сохраняются. На mtdd 1.1.1+ при активном `bbr` и поддержке ядра (Linux 6.x с BTF) профиль также регистрирует `mtdd_bbr` (`mtdd --bbr-bursts on|off`, на старых ядрах пропускается без ошибки). Для уже включённого профиля
 после обновления выполните `mtproxyl engine net-opt on`, чтобы применить изменения сразу.
 
 Служба `mtproxyl-mtdd-net.service` применяет профиль при загрузке. Sysctl-файл —
@@ -1324,15 +1325,27 @@ HTTP/2 требует встроенного TLS mtdd. WebRTC доступен �
 `websocket`. Оба режима требуют отключённых `web.stripes`. Пример для прямого
 WEB с действующим сертификатом (замените 192.0.2.1 внешним IPv4 сервера) —
 
+С mtdd 1.1.1+ доступен **HTTP/3 (UDP)** — работает через QUIC на встроенном TLS
+mtdd (`mtproxyl web direct on` или `mtproxyl web tls`), может стоять в любой
+позиции `WEB_CARRIERS` (запасным после `websocket` или первым), несовместим с
+`web.stripes` и не может делить один UDP-порт с WebRTC (оставьте 443 для HTTP/3,
+а WebRTC перенесите, например, на 3478). Работает только по IPv4; откройте
+выбранный UDP-порт во внешнем файрволе и добавьте домену WEB DNS-запись типа
+`HTTPS`: `1 . alpn="h3,h2"` (без неё iOS и десктоп не подключатся при
+недоступности TCP). Пример для прямого WEB с действующим сертификатом (замените
+192.0.2.1 внешним IPv4 сервера) —
+
 ```bash
 mtproxyl web http2 on
-mtproxyl web webrtc on 192.0.2.1@0.0.0.0:443,0.0.0.0:3478 websocket,https,webrtc
+mtproxyl web http3 fallback             # или: mtproxyl web http3 first [0.0.0.0:443]
+mtproxyl web webrtc on 192.0.2.1@0.0.0.0:3478 websocket,http3,https,webrtc
 mtproxyl web enable
 ```
 
-Для отключения используйте `mtproxyl web webrtc off` или `mtproxyl web http2 off`,
-затем `mtproxyl web enable`. Правила UDP обновляются в таблице лимитера MTProxyL.
-Если есть внешний файрвол, отдельно разрешите выбранные порты UDP.
+Для отключения используйте `mtproxyl web http3 off`, `mtproxyl web webrtc off`
+или `mtproxyl web http2 off`, затем `mtproxyl web enable`. Правила UDP для
+HTTP/3 и WebRTC обновляются в таблице лимитера MTProxyL. Если есть внешний
+файрвол, отдельно разрешите выбранные порты UDP.
 
 В Manager с включённым Selfmask на домене прокси команда
 `mtproxyl selfmask own-tls on` передаёт обработку TLS самому mtdd.

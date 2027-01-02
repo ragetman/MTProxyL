@@ -337,6 +337,7 @@ export interface WebStatus {
   mtdd_direct_supported?: boolean;
   mtdd_direct_enabled?: boolean;
   mtdd_direct_active?: boolean;
+  mtdd_native_tls?: boolean;
 }
 
 export interface WebParam {

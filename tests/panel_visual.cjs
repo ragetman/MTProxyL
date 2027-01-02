@@ -356,7 +356,7 @@ async function mock(page) {
       hosts_supported: true, secret_mode: 'dd', mtproto_enabled: true,
       owner: 'mtproxyl', front: state.webFront,
       front_title: { nginx: 'nginx', caddy: 'Caddy', haproxy: 'HAProxy' }[state.webFront],
-      mtdd_direct_supported: mtdd, mtdd_direct_enabled: state.webDirect, mtdd_direct_active: state.webDirect,
+      mtdd_direct_supported: mtdd, mtdd_direct_enabled: state.webDirect, mtdd_direct_active: state.webDirect, mtdd_native_tls: state.webDirect,
       proxy_mode: 'combined', frontend: 'nginx', layout: 'shared', public_port: 443,
       listen_port: 15080, tls_port: 15444, mtproxy_port: 15443, problems: '', decoy_mode: 'empty',
     };
@@ -365,6 +365,7 @@ async function mock(page) {
         {key: 'WEB_CARRIERS', validator: 'custom:_validate_web_carriers_setting', desc: 'Носители mtdd по порядку', value: 'websocket,https,webrtc'},
         {key: 'WEB_MTDD_RTC', validator: 'custom:_mtdd_valid_rtc', desc: 'WebRTC для Android', value: '192.0.2.1@0.0.0.0:443,0.0.0.0:3478'},
         {key: 'WEB_MTDD_HTTP2', validator: 'enum:auto,true,false', desc: 'HTTP/2 на встроенном TLS mtdd', value: 'auto'},
+        {key: 'WEB_MTDD_H3', validator: 'custom:_mtdd_valid_h3', desc: 'HTTP/3 (UDP) на встроенном TLS mtdd', value: 'off'},
       ] : []),
       { key: 'WEB_FRONTEND', validator: 'enum:nginx,haproxy, haproxy-nginx', desc: 'Frontend WEB', value: 'nginx' },
       { key: 'WEB_DOMAIN', validator: 'custom:_validate_web_domain', desc: 'Публичный домен WEB', value: 'web.example.com' },
@@ -1493,7 +1494,7 @@ async function checkZapret2(page, width) {
           const carriersRow = page.getByText('WEB_CARRIERS', {exact:true}).locator('../..');
           await carriersRow.getByText('Транспорты WEB по порядку', {exact:true}).waitFor();
           assert.equal(await carriersRow.locator('input').count(), 0, 'mtdd WEB_CARRIERS should use toggles, not text input');
-          assert.equal(await carriersRow.getByRole('switch').count(), 3, 'mtdd WEB_CARRIERS switches');
+          assert.equal(await carriersRow.getByRole('switch').count(), 4, 'mtdd WEB_CARRIERS switches');
           assert(await carriersRow.getByRole('switch', { name: /WebSocket нужен/ }).isDisabled());
           assert(await carriersRow.getByRole('button', { name: 'Поднять https выше' }).isDisabled());
           await carriersRow.getByRole('button', { name: 'Поднять webrtc выше' }).click();
@@ -1513,6 +1514,16 @@ async function checkZapret2(page, width) {
           assert.equal(await carriersRow.getByText('Чтобы WebRTC заработал, укажите адрес в WEB_MTDD_RTC ниже.').count(), 0);
           await page.getByText('WEB_MTDD_RTC', {exact:true}).waitFor();
           await page.getByText('WEB_MTDD_HTTP2', {exact:true}).waitFor();
+          await page.getByText('WEB_MTDD_H3', {exact:true}).waitFor();
+          await carriersRow.getByRole('switch', { name: 'Включить http3' }).click();
+          await carriersRow.getByText('HTTP/3 требует встроенного TLS mtdd — включите «Прямой WEB/TLS» выше или задайте сертификат PEM.').waitFor();
+          await carriersRow.getByText(/Откройте UDP 443/).waitFor();
+          const h3Input = page.getByText('WEB_MTDD_H3', {exact:true}).locator('../..').locator('input');
+          assert.equal(await h3Input.inputValue(), '0.0.0.0:443');
+          await carriersRow.getByRole('button', { name: 'Поднять http3 выше' }).click();
+          await carriersRow.getByText('1. http3').waitFor();
+          await carriersRow.getByRole('switch', { name: 'Убрать http3 из списка транспортов' }).click();
+          assert.equal(await h3Input.inputValue(), 'off');
           await page.getByText('Встроенный TLS mtdd', {exact:true}).waitFor();
           await page.getByText('web.long_poll_seconds', {exact:true}).waitFor();
           assert(await page.getByText('web.enabled', {exact:true}).locator('../../..').getByRole('switch').isDisabled());

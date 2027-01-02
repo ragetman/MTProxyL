@@ -36,7 +36,7 @@ read_line(){ printf -v "$1" off; }
 for engine in mtdd telemt; do
     for role in manager target; do
         for mode in off combined only; do
-            for features in none http2 webrtc http2,webrtc; do
+            for features in none http2 http3 webrtc http2,http3,webrtc; do
                 menu=$(tui_web_menu <<<0)
                 nums=$(sed -n 's/^  \[\([0-9]*\)\].*/\1/p' <<<"$menu")
                 count=$(wc -l <<<"$nums")
@@ -51,6 +51,7 @@ for engine in mtdd telemt; do
                 check_item 'Ссылки tg' LINKS
                 if mtdd_mgr_active; then check_item 'Прямой WEB' DIRECT; fi
                 if web_is_mtdd && mtdd_supports http2; then check_item 'HTTP/2' 'SELECTED http2'; fi
+                if web_is_mtdd && mtdd_supports http3; then check_item 'HTTP/3' 'SELECTED http3'; fi
                 if web_is_mtdd && mtdd_supports webrtc; then check_item 'WebRTC' 'SELECTED webrtc'; fi
             done
         done

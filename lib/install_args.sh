@@ -57,7 +57,7 @@ _IA_ZAPRET2_SPLIT=""; _IA_ZAPRET2_RELEASE=""; _IA_ZAPRET2_PAWS=""
 _IA_ZAPRET2_IOS=""; _IA_ZAPRET2_IOS_MSS=""; _IA_ZAPRET2_QUEUE_BYTES=""
 _IA_ZAPRET2_NOTS=""; _IA_ZAPRET2_FB=""
 _IA_MTDD_NET_OPT=""
-_IA_MTDD_OWN_TLS=""; _IA_MTDD_WEB_DIRECT=""; _IA_MTDD_HTTP2=""; _IA_MTDD_RTC=""
+_IA_MTDD_OWN_TLS=""; _IA_MTDD_WEB_DIRECT=""; _IA_MTDD_HTTP2=""; _IA_MTDD_RTC=""; _IA_MTDD_H3=""
 _IA_MTDD_TUNE=(); _IA_MTDD_PAIRS=(); _IA_MTDD_RESTART=false
 _IA_SEEN=()
 
@@ -113,6 +113,7 @@ install_args_help() {
                                заглушку и ACME (по умолчанию nginx). Требует --engine mtdd --web yes
     --mtdd-http2 yes|no        HTTP/2 на встроенном TLS mtdd
     --mtdd-rtc off|auto|IP@IP:порт   WebRTC, до четырёх UDP-адресов через запятую
+    --mtdd-h3 off|auto|first|fallback|IP:порт   HTTP/3 (UDP) на встроенном TLS mtdd (1.1.1+)
 
   Прокси
     --proxy-mode mtproto|web|combined
@@ -429,6 +430,11 @@ _install_args_parse() {
             --mtdd-rtc)
                 _mtdd_valid_rtc "$_v" || return 1
                 _IA_MTDD_RTC="$_v" ;;
+            --mtdd-h3)
+                case "$_v" in
+                    first|fallback) _IA_MTDD_H3="$_v" ;;
+                    *) _mtdd_valid_h3 "$_v" || return 1; _IA_MTDD_H3="$_v" ;;
+                esac ;;
             --mtdd-own-tls)
                 case "${_v,,}" in
                     yes|true|on) _IA_MTDD_OWN_TLS=on ;;
@@ -772,8 +778,8 @@ _install_args_validate() {
     if [ -n "$_IA_WEB_PATH" ] && ! _web_base_path_valid "$_IA_WEB_PATH"; then
         log_error "--web-path: до 128 символов, сегменты из латиницы, цифр, - и _ через /"; _ok=false
     fi
-    if [ -n "$_IA_MTDD_HTTP2$_IA_MTDD_RTC" ] && { [ "$_IA_ENGINE_KIND" != mtdd ] || [ "$_IA_WEB" != yes ]; }; then
-        log_error "--mtdd-http2 и --mtdd-rtc требуют --engine mtdd --web yes"; _ok=false
+    if [ -n "$_IA_MTDD_HTTP2$_IA_MTDD_RTC$_IA_MTDD_H3" ] && { [ "$_IA_ENGINE_KIND" != mtdd ] || [ "$_IA_WEB" != yes ]; }; then
+        log_error "--mtdd-http2, --mtdd-rtc и --mtdd-h3 требуют --engine mtdd --web yes"; _ok=false
     fi
     if [ -n "$_IA_WEB_CARRIER" ]; then
         case "$_IA_WEB_CARRIER" in
@@ -1675,6 +1681,24 @@ _install_args_web() {
     if [ -n "$_IA_MTDD_RTC" ]; then
         WEB_MTDD_RTC="$_IA_MTDD_RTC"
         case "$_IA_MTDD_RTC" in off|auto) ;; *) WEB_CARRIERS=websocket,https,webrtc ;; esac
+    fi
+    if [ -n "$_IA_MTDD_H3" ]; then
+        case "$_IA_MTDD_H3" in
+            first)
+                WEB_MTDD_H3=$(_mtdd_h3_default_listen)
+                WEB_CARRIERS=$(_mtdd_carriers_place_http3 first "${WEB_CARRIERS:-}") ;;
+            fallback)
+                WEB_MTDD_H3=$(_mtdd_h3_default_listen)
+                WEB_CARRIERS=$(_mtdd_carriers_place_http3 fallback "${WEB_CARRIERS:-}") ;;
+            off)
+                WEB_MTDD_H3=off ;;
+            auto)
+                WEB_MTDD_H3=auto
+                WEB_CARRIERS=$(_mtdd_carriers_place_http3 fallback "${WEB_CARRIERS:-}") ;;
+            *)
+                WEB_MTDD_H3="$_IA_MTDD_H3"
+                WEB_CARRIERS=$(_mtdd_carriers_place_http3 fallback "${WEB_CARRIERS:-}") ;;
+        esac
     fi
     [ -n "$_IA_WEB_CARRIERS" ]    && WEB_CARRIERS="$_IA_WEB_CARRIERS"
     [ -n "$_IA_WEB_SECRET_MODE" ] && WEB_SECRET_MODE="$_IA_WEB_SECRET_MODE"

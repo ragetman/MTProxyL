@@ -89,8 +89,10 @@ declare -a _MTDD_CATALOG=(
 "web|web.trusted_proxies|json|[127.0.0.1/32, ::1/128]|✘|custom:_mtdd_valid_json|до 64 IP/CIDR|От кого принимать X-Forwarded-For (ровно один адрес)"
 "web|web.hosts|json|[tls_domain]|✘|custom:_mtdd_valid_json|до 16 DNS-имён|Публичные хосты WEB"
 "web|web.base_path|string|пусто|✘|custom:_mtdd_valid_text|сегменты [A-Za-z0-9][A-Za-z0-9_-]* через /, до 128 символов|Подпуть, на котором живёт шлюз (метка v2)"
-"web|web.carriers|json|[\"websocket\",\"https\"]|✘|custom:_mtdd_valid_json|websocket, https, webrtc без повторов (dev)|Носители WEB по приоритету; вместо web.carrier, вместе с ним нельзя"
-"web|web.http2|bool|false|✘|bool|только с web.tls_cert_path (dev)|HTTP/2 и WebSocket поверх HTTP/2 на собственном TLS-входе"
+"web|web.carriers|json|[\"websocket\",\"https\"]|✘|custom:_mtdd_valid_json|http3, websocket, https, webrtc без повторов|Носители WEB по приоритету; вместо web.carrier, вместе с ним нельзя"
+"web|web.http2|bool|false|✘|bool|только с web.tls_cert_path|HTTP/2 и WebSocket поверх HTTP/2 на собственном TLS-входе"
+"web|web.h3_listen|json|пусто|✘|custom:_mtdd_valid_json|IPv4:порт или массив до 4 адресов (1.1.1+)|HTTP/3 (QUIC) для WEB-хостов по UDP; требует web.tls_cert_path и web.tls_key_path, порт не совпадает с web.rtc_listen"
+"web|web.trace_socket|string|пусто|✘|custom:_mtdd_valid_text|путь Unix-сокета до 107 байт (1.1.1+)|Unix-сокет (datagram) локального сборщика событий WEB-сессий"
 "routing|server_hello_split|string|off|✘|enum:off,record,after_record|off, record, after_record (dev)|Один разрез внутри первой TLS-записи ответа"
 "routing|hello_pace_burst|u64|0|✘|range:0:64|0..64 (dev)|Сколько ServerHello подряд получает один адрес (IPv6 по /64); 0 — темп выключен"
 "routing|hello_pace_refill_ms|u64|6000|✘|range:100:600000|100..600000 (dev)|После burst — не чаще одного ServerHello на адрес за столько мс"
@@ -371,13 +373,15 @@ _mtdd_install_export_args() {
 
 # Каталог для панели — та же форма, что expert_catalog_json у telemt.
 mtdd_expert_catalog_json() {
-    local _rtc=false
+    local _rtc=false _h3=false
     declare -F mtdd_supports >/dev/null && mtdd_supports webrtc && _rtc=true
+    declare -F mtdd_supports >/dev/null && mtdd_supports http3 && _h3=true
     _mtdd_expert_values
     local _e _first=1 _ovr _hot
     printf '['
     for _e in "${_MTDD_CATALOG[@]}"; do
         if [[ "$_e" == web\|web.rtc_* || "$_e" == web\|web.max_rtc_* ]] && [ "$_rtc" = false ]; then continue; fi
+        if [[ "$_e" == web\|web.h3_listen\|* ]] && [ "$_h3" = false ]; then continue; fi
         _expert_parse "$_e"
         _ovr="${_MTDD_EV_OVR[$EXPERT_P_KEY]:-}"
         _hot=false; [ "$EXPERT_P_HOT" = "✔" ] && _hot=true
@@ -413,8 +417,9 @@ mtdd_expert_overrides_json() {
 
 # Текстовый список: раздел, ключ, значение (или умолчание), диапазон.
 mtdd_expert_show() {
-    local _rtc=false
+    local _rtc=false _h3=false
     declare -F mtdd_supports >/dev/null && mtdd_supports webrtc && _rtc=true
+    declare -F mtdd_supports >/dev/null && mtdd_supports http3 && _h3=true
     _mtdd_expert_values
     echo ""; draw_header "ЭКСПЕРТНЫЕ ПАРАМЕТРЫ MTDD"; echo ""
     local _sec _e _v _mark _n=0
@@ -423,6 +428,7 @@ mtdd_expert_show() {
         for _e in "${_MTDD_CATALOG[@]}"; do
             [ "${_e%%|*}" = "$_sec" ] || continue
             if [[ "$_e" == web\|web.rtc_* || "$_e" == web\|web.max_rtc_* ]] && [ "$_rtc" = false ]; then continue; fi
+        if [[ "$_e" == web\|web.h3_listen\|* ]] && [ "$_h3" = false ]; then continue; fi
             _expert_parse "$_e"; _n=$((_n + 1))
             _v="${_MTDD_EV_OVR[$EXPERT_P_KEY]:-}"
             _mark=""; [ "$EXPERT_P_HOT" = "✔" ] && _mark=" ${DIM}⚡${NC}"
@@ -600,8 +606,9 @@ handle_mtdd_expert_command() {
 
 # Меню: список с номерами, выбор — карточка параметра и ввод.
 tui_mtdd_expert_menu() {
-    local _rtc=false
+    local _rtc=false _h3=false
     declare -F mtdd_supports >/dev/null && mtdd_supports webrtc && _rtc=true
+    declare -F mtdd_supports >/dev/null && mtdd_supports http3 && _h3=true
     local _MTDD_SECTIONS="${1:-$_MTDD_SECTIONS}"
     while true; do
         clear_screen
@@ -612,6 +619,7 @@ tui_mtdd_expert_menu() {
             for _e in "${_MTDD_CATALOG[@]}"; do
                 [ "${_e%%|*}" = "$_sec" ] || continue
                 if [[ "$_e" == web\|web.rtc_* || "$_e" == web\|web.max_rtc_* ]] && [ "$_rtc" = false ]; then continue; fi
+        if [[ "$_e" == web\|web.h3_listen\|* ]] && [ "$_h3" = false ]; then continue; fi
                 _expert_parse "$_e"; _keys+=("$EXPERT_P_KEY")
             done
         done

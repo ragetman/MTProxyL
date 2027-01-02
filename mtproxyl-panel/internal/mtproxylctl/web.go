@@ -60,6 +60,7 @@ type WebStatus struct {
 	MTDDDirectSupported bool   `json:"mtdd_direct_supported,omitempty"`
 	MTDDDirectEnabled   bool   `json:"mtdd_direct_enabled,omitempty"`
 	MTDDDirectActive    bool   `json:"mtdd_direct_active,omitempty"`
+	MTDDNativeTLS       bool   `json:"mtdd_native_tls,omitempty"`
 }
 
 // WebStatus reports the current WEB proxy configuration.

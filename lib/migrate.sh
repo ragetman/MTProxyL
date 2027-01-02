@@ -427,6 +427,7 @@ _mig_build_args() {
         if mtdd_mgr_active 2>/dev/null; then
             [ "${WEB_MTDD_HTTP2:-auto}" = auto ] || _a+=(--mtdd-http2 "$WEB_MTDD_HTTP2")
             [ -z "${WEB_MTDD_RTC:-}" ] || _a+=(--mtdd-rtc "$WEB_MTDD_RTC")
+            [ -z "${WEB_MTDD_H3:-}" ] || _a+=(--mtdd-h3 "$WEB_MTDD_H3")
         fi
         _a+=(--web-carrier "${WEB_CARRIER:-websocket}")
         [ -n "${WEB_CARRIERS:-}" ] && _a+=(--web-carriers "$WEB_CARRIERS")

@@ -1787,7 +1787,7 @@ web_status_json() {
     _d=$(web_domain 2>/dev/null)
     _addr=$(web_public_addr 2>/dev/null)
     _problems=$( { web_is_reanimator && web_target_problems; web_preflight_problems; } 2>/dev/null | tr '\n' ';')
-    printf '{"enabled":%s,"proxy_mode":"%s","mtproto_enabled":%s,"frontend":"%s","haproxy_ready":%s,"haproxy_cert":"%s","layout":"%s","public_port":%s,"proxy_port":%s,"domain":"%s","carrier":"%s","carriers":"%s","carriers_supported":%s,"secret_mode":"%s","public_addr":"%s","listen_port":%s,"tls_port":%s,"mtproxy_port":%s,"decoy_mode":"%s","decoy_source":"%s","decoy_dir":"%s","debug":%s,"sideband":%s,"base_path":"%s","base_path_saved":"%s","path_supported":%s,"problems":"%s","owner":"mtproxyl","reanimator":%s,"engine_version":"%s","front":"%s","front_title":"%s","hosts":%s,"hosts_supported":%s,"decoy_resolve":"%s","mtdd_direct_supported":%s,"mtdd_direct_enabled":%s,"mtdd_direct_active":%s}\n' \
+    printf '{"enabled":%s,"proxy_mode":"%s","mtproto_enabled":%s,"frontend":"%s","haproxy_ready":%s,"haproxy_cert":"%s","layout":"%s","public_port":%s,"proxy_port":%s,"domain":"%s","carrier":"%s","carriers":"%s","carriers_supported":%s,"secret_mode":"%s","public_addr":"%s","listen_port":%s,"tls_port":%s,"mtproxy_port":%s,"decoy_mode":"%s","decoy_source":"%s","decoy_dir":"%s","debug":%s,"sideband":%s,"base_path":"%s","base_path_saved":"%s","path_supported":%s,"problems":"%s","owner":"mtproxyl","reanimator":%s,"engine_version":"%s","front":"%s","front_title":"%s","hosts":%s,"hosts_supported":%s,"decoy_resolve":"%s","mtdd_direct_supported":%s,"mtdd_direct_enabled":%s,"mtdd_direct_active":%s,"mtdd_native_tls":%s}\n' \
         "$(web_is_enabled && echo true || echo false)" \
         "$(json_escape "$(if web_is_reanimator; then web_is_enabled && echo combined || echo mtproto; else echo "${PROXY_MODE:-mtproto}"; fi)")" \
         "$(mtproto_is_enabled && echo true || echo false)" \
@@ -1811,7 +1811,8 @@ web_status_json() {
         "$( { web_is_mtdd || web_engine_at_least 3.5.15; } && echo true || echo false)" "${WEB_DECOY_RESOLVE:-never}" \
         "$(mtdd_mgr_active && echo true || echo false)" \
         "$(mtdd_web_direct_requested && echo true || echo false)" \
-        "$(mtdd_web_direct_active && echo true || echo false)"
+        "$(mtdd_web_direct_active && echo true || echo false)" \
+        "$(web_mtdd_native_tls 2>/dev/null && echo true || echo false)"
 }
 
 # ── Проверка предусловий ──────────────────────────────────────
@@ -2214,6 +2215,15 @@ web_status_print() {
         echo -e "   🕸  Заглушка         $(web_decoy_dir)"
         echo -e "   🎯 Отпечаток        $(web_fingerprint_state)"
     fi
+    if web_is_mtdd && mtdd_supports http3 2>/dev/null; then
+        case "${WEB_MTDD_H3:-}" in
+            ""|off) ;;
+            *)
+                local _h3_pos="запасной"
+                [[ "${WEB_CARRIERS:-}" == http3,* ]] && _h3_pos="основной"
+                echo -e "   ⚡ HTTP/3 (UDP)     ${GREEN}${WEB_MTDD_H3}${NC} ${DIM}(${_h3_pos})${NC}" ;;
+        esac
+    fi
     if web_zapret2_hurts 2>/dev/null; then
         echo -e "   ⚠️  Zapret2          ${YELLOW}режет скорость на ${WEB_CARRIER}${NC} — возьмите websocket"
     fi
@@ -2270,7 +2280,7 @@ handle_web_command() {
     local subcmd="${1:-status}"
     shift 2>/dev/null || true
     case "$subcmd" in
-        http2|webrtc) check_root; mtdd_transport_command "$subcmd" "$@" ;;
+        http2|http3|webrtc) check_root; mtdd_transport_command "$subcmd" "$@" ;;
         tls) check_root; mtdd_web_tls "$@" ;;
         direct) check_root; mtdd_web_direct_command "$@" ;;
         sync-direct-cert) check_root; web_sync_managed_cert "${1:-}" ;;
@@ -2314,6 +2324,7 @@ _WEB_SETTABLE=(
     "WEB_CARRIER|enum:https,https-lanes,websocket,websocket-lanes|Транспорт carrier"
     "WEB_MTDD_HTTP2|enum:auto,true,false|HTTP/2 на встроенном TLS mtdd (auto — из конфига)"
     "WEB_MTDD_RTC|custom:_mtdd_valid_rtc|WebRTC для Android выключен по умолчанию. Введите внешний IPv4@0.0.0.0:443 для включения или off для отключения"
+    "WEB_MTDD_H3|custom:_mtdd_valid_h3|HTTP/3 (UDP) на встроенном TLS mtdd. Введите IPv4:порт (например 0.0.0.0:443), auto или off"
     "WEB_CARRIERS|custom:_validate_web_carriers_setting|Запасные carrier после основного через запятую, по порядку; пусто — без перебора (telemt 3.5.4+)"
     "WEB_SECRET_MODE|enum:plain,dd|Представление секрета в ссылке"
     "WEB_LISTEN_ADDR|custom:_validate_web_listen_addr|IPv4-адрес WEB и приватного MTProxy-listener'а (127.0.0.1, частный адрес или 0.0.0.0)"
@@ -2454,7 +2465,8 @@ web_settable_json() {
             case "$_k" in
                 WEB_MTDD_HTTP2) mtdd_supports http2 || continue ;;
                 WEB_MTDD_RTC) mtdd_supports webrtc || continue ;;
-                WEB_CARRIERS) mtdd_supports carriers || continue; _d="Носители mtdd по порядку через запятую (websocket,https)" ;;
+                WEB_MTDD_H3) mtdd_supports http3 || continue ;;
+                WEB_CARRIERS) mtdd_supports carriers || continue; _d="Носители mtdd по порядку через запятую (http3,websocket,https,webrtc)" ;;
                 WEB_SECRET_MODE|WEB_DEBUG|WEB_DEBUG_SIDEBAND|WEB_DECOY_RESOLVE) continue ;;
                 WEB_CARRIER) mtdd_supports carriers && continue; _v="enum:websocket,https" ;;
                 WEB_LISTEN_ADDR) _v="enum:127.0.0.1" ;;
@@ -2570,6 +2582,9 @@ web_set_param() {
             web_is_mtdd && { [ "${2:-}" = off ] || mtdd_supports webrtc; } || {
                 log_error "Для WebRTC нужен mtdd с поддержкой этого транспорта"; return 1; } ;;
         WEB_MTDD_HTTP2) web_is_mtdd && mtdd_supports http2 || return 1 ;;
+        WEB_MTDD_H3)
+            web_is_mtdd && { [ "${2:-}" = off ] || mtdd_supports http3; } || {
+                log_error "Для HTTP/3 нужен mtdd 1.1.1+ с поддержкой HTTP/3"; return 1; } ;;
     esac
     local _key="$1" _val="$2" _entry
     if [ -z "$_key" ]; then
@@ -2602,18 +2617,31 @@ web_set_param() {
         WEB_CARRIERS="$_val"
         # Экспертный web.carriers перекрыл бы эту настройку — источник один.
         if web_is_mtdd; then
-            local tcp="${_val#webrtc,}"
-            [ -z "$tcp" ] || WEB_CARRIER="${tcp%%,*}"
+            local tcp; tcp=$(_mtdd_first_tcp_carrier "$_val")
+            [ -z "$tcp" ] || WEB_CARRIER="$tcp"
         else
             delete_expert_override web carriers 2>/dev/null || true
         fi
     elif [ "$_key" = WEB_MTDD_RTC ]; then
         WEB_MTDD_RTC="$_val"
         if [[ "$_val" == *@* ]] && [[ "${WEB_CARRIERS:-}" != *webrtc* ]]; then
-            WEB_CARRIERS=websocket,https,webrtc
+            local _base="${WEB_CARRIERS:-websocket,https}"
+            if [ "$(_mtdd_first_tcp_carrier "$_base")" = websocket ] && _mtdd_carriers_valid "${_base},webrtc"; then
+                WEB_CARRIERS="${_base},webrtc"
+            else
+                WEB_CARRIERS=websocket,https,webrtc
+            fi
             WEB_CARRIER=websocket
         elif [ "$_val" = off ]; then
             WEB_CARRIERS=$(tr ',' '\n' <<< "${WEB_CARRIERS:-}" | awk '$0!="webrtc" && NF' | paste -sd, -)
+        fi
+    elif [ "$_key" = WEB_MTDD_H3 ]; then
+        WEB_MTDD_H3="$_val"
+        if [ "$_val" = off ]; then
+            WEB_CARRIERS=$(tr ',' '\n' <<< "${WEB_CARRIERS:-}" | awk '$0!="http3" && NF' | paste -sd, -)
+        elif [ -n "$_val" ] && [[ "${WEB_CARRIERS:-}" != *http3* ]]; then
+            WEB_CARRIERS=$(_mtdd_carriers_place_http3 fallback "${WEB_CARRIERS:-}")
+            WEB_CARRIER=$(_mtdd_first_tcp_carrier "$WEB_CARRIERS")
         fi
     elif [ "$_key" = WEB_HOSTS ]; then
         _val=$(printf '%s' "${_val,,}" | tr -d '[:space:]')

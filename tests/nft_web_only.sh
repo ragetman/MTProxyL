@@ -98,4 +98,11 @@ mtdd_rtc_nft_refresh
 bash "$NFT_SCRIPT_FILE" >/dev/null
 rules=$(nft -nn list chain inet "$NFT_TABLE" input)
 if grep -q mtproxyl_webrtc <<< "$rules"; then exit 1; fi
-echo 'WebRTC UDP refresh and restart: OK'
+echo '{"web":{"enabled":true,"carriers":["http3","websocket","https","webrtc"],"h3_listen":["0.0.0.0:443"],"rtc_listen":["0.0.0.0:3478"]}}' > "$MTDD_MGR_CONFIG"
+WEB_ENABLED=true
+mtdd_rtc_nft_refresh
+rules=$(nft -nn list chain inet "$NFT_TABLE" input)
+grep -Fq 'udp dport { 443, 3478 }' <<< "$rules"
+WEB_ENABLED=false
+mtdd_rtc_nft_refresh
+echo 'WebRTC + HTTP/3 UDP refresh and restart: OK'

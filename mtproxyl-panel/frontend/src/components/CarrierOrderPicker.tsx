@@ -73,16 +73,32 @@ interface MtddProps {
   webrtcSupported: boolean;
   /** Адрес WebRTC задан (или режим auto в реаниматоре). */
   rtcConfigured: boolean;
+  /** Сборка mtdd поддерживает HTTP/3 (доступен параметр WEB_MTDD_H3). */
+  http3Supported?: boolean;
+  /** Адрес HTTP/3 задан (или режим auto). */
+  h3Configured?: boolean;
+  /** Встроенный TLS mtdd активен (прямой WEB/TLS или ручная пара PEM). */
+  nativeTlsActive?: boolean;
   onChange: (next: string) => void;
   disabled?: boolean;
 }
 
 // У mtdd единый список носителей без отдельного поля основного транспорта.
-export function MtddCarrierOrderPicker({ value, webrtcSupported, rtcConfigured, onChange, disabled }: MtddProps) {
+export function MtddCarrierOrderPicker({
+  value,
+  webrtcSupported,
+  rtcConfigured,
+  http3Supported = false,
+  h3Configured = false,
+  nativeTlsActive = true,
+  onChange,
+  disabled,
+}: MtddProps) {
   const order = parseMtddCarriers(value);
-  const available = mtddAvailableCarriers(order, webrtcSupported);
+  const available = mtddAvailableCarriers(order, webrtcSupported, http3Supported);
   const off = available.filter((c) => !order.includes(c));
   const hasWebRtc = order.includes('webrtc');
+  const hasHttp3 = order.includes('http3');
 
   const toggle = (carrier: MtddCarrier) => {
     const next = toggleMtddCarrier(order, carrier);
@@ -154,6 +170,21 @@ export function MtddCarrierOrderPicker({ value, webrtcSupported, rtcConfigured, 
       {hasWebRtc && !rtcConfigured && (
         <div className="text-xs text-warning">
           Чтобы WebRTC заработал, укажите адрес в WEB_MTDD_RTC ниже.
+        </div>
+      )}
+      {hasHttp3 && !nativeTlsActive && (
+        <div className="text-xs text-warning">
+          HTTP/3 требует встроенного TLS mtdd — включите «Прямой WEB/TLS» выше или задайте сертификат PEM.
+        </div>
+      )}
+      {hasHttp3 && !h3Configured && (
+        <div className="text-xs text-warning">
+          Чтобы HTTP/3 заработал, укажите UDP-адрес в WEB_MTDD_H3 ниже (например 0.0.0.0:443).
+        </div>
+      )}
+      {hasHttp3 && (
+        <div className="text-xs text-text-secondary">
+          Откройте UDP 443 и добавьте домену DNS-запись HTTPS: 1 . alpn=&quot;h3,h2&quot; (только IPv4).
         </div>
       )}
     </div>

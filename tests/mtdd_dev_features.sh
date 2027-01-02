@@ -24,7 +24,7 @@ trap 'rm -rf "$tmp"' EXIT
     for k in reactor_backend worker_cpus accept_steering me_wait_limit me_stall_reserve \
              me_media_spare me_output_progress hello_throttle_scan_interval_ms \
              revoked_secrets_retention_days ja4 web.idle_grace_seconds web.queue_high_water_bytes \
-             web.tls_session_tickets web.node_id; do
+             web.tls_session_tickets web.node_id web.h3_listen web.trace_socket; do
         _mtdd_expert_find "$k" >/dev/null || { echo "Missing catalog key: $k"; exit 1; }
     done
 
@@ -166,6 +166,44 @@ JSON
     out_old=$(COLUMNS=100 MTDD_JSON="$tmp/status-old.json" MTDD_METRICS_TXT="$tmp/metrics-old.prom" MTDD_HISTORY_FILE="$tmp/hist-old.tsv" _mtdd_dash_run)
     ! grep -q 'ожидают writer' <<< "$out_old"
     ! grep -q 'сбои: квоты' <<< "$out_old"
+)
+
+
+# 6. Секция WEB в lib/mtdd_dash.sh отображает сессии, трафик и HTTP/3 метрики mtdd 1.1.1.
+(
+    set +e
+    _SETTINGS_READ_ONLY=1
+    INSTALL_DIR="$tmp/opt"
+    source lib/colors.sh
+    source lib/utils.sh
+    source lib/mtdd_dash.sh
+    set -e
+    printf '{"version":"1.1.1","uptime_seconds":100,"active_connections":5,"unique_ips":2,"me":{"dcs":[]}}\n' > "$tmp/status.json"
+    cat > "$tmp/metrics.txt" <<'PROM'
+mtdd_web_sessions{carrier="http3"} 3
+mtdd_web_sessions{carrier="websocket"} 2
+mtdd_web_streams 7
+mtdd_web_sessions_created_total 12
+mtdd_web_h3_connections 3
+mtdd_web_h3_connections_total 15
+mtdd_web_http3_starts_total 8
+mtdd_web_http3_moves_total 4
+mtdd_web_h3_packets_sent_total 1000
+mtdd_web_h3_packets_lost_total 12
+mtdd_web_carrier_bytes_total{carrier="http3",direction="down"} 10485760
+mtdd_web_carrier_bytes_total{carrier="http3",direction="up"} 2097152
+mtdd_web_carrier_bytes_total{carrier="websocket",direction="down"} 5242880
+mtdd_web_carrier_bytes_total{carrier="websocket",direction="up"} 1048576
+mtdd_web_https_streams 1
+mtdd_web_https_stream_fallbacks_total 0
+PROM
+    out=$(MTDD_JSON="$tmp/status.json" MTDD_METRICS_TXT="$tmp/metrics.txt" MTDD_HISTORY_FILE="" _mtdd_dash_run)
+    grep -q 'WEB' <<< "$out"
+    grep -q 'http3 3, websocket 2' <<< "$out"
+    grep -q 'HTTP/3' <<< "$out"
+    grep -q 'старт 8, переход 4' <<< "$out"
+    grep -q 'потери 1.2%' <<< "$out"
+    grep -q 'http3: ↓10.0' <<< "$out"
 )
 
 echo "OK mtdd_dev_features"

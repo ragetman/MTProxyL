@@ -329,4 +329,104 @@ done
     ! _front_download "$FRONT_HAPROXY_RELEASE_TAG" "mtproxyl-static-linux-amd64" "$_dst" 2>/dev/null
     [ ! -e "$_dst" ]
 ) || { echo "FAIL: _front_download fallback sha256 & cleanup" >&2; exit 1; }
+
+# HTTP/3 (mtdd 1.1.1+): порядок носителей, h3_listen, конфликт портов с WebRTC и откат.
+(
+    _mtdd_carriers_valid http3,websocket,https
+    _mtdd_carriers_valid websocket,http3,https
+    _mtdd_carriers_valid websocket,https,http3
+    _mtdd_carriers_valid http3,https
+    _mtdd_carriers_valid http3,websocket,https,webrtc
+    _mtdd_carriers_valid webrtc,http3,websocket,https
+    ! _mtdd_carriers_valid http3
+    ! _mtdd_carriers_valid http3,webrtc
+    ! _mtdd_carriers_valid http3,https,webrtc
+    ! _mtdd_carriers_valid http3,websocket,http3
+    _mtdd_h3_json "0.0.0.0:443" | jq -e '.h3_listen == ["0.0.0.0:443"]' >/dev/null
+    _mtdd_h3_json "0.0.0.0:443,0.0.0.0:444" | jq -e '.h3_listen == ["0.0.0.0:443","0.0.0.0:444"]' >/dev/null
+    ! _mtdd_h3_json "0.0.0.0:443,127.0.0.1:443" >/dev/null 2>&1
+    ! _mtdd_h3_json "0.0.0.0:0" >/dev/null 2>&1
+    ! _mtdd_h3_json "0.0.0.0:443,0.0.0.0:444,0.0.0.0:445,0.0.0.0:446,0.0.0.0:447" >/dev/null 2>&1
+
+    if mtdd_supports http3; then
+        save_settings() { :; }
+        _mtdd_h3_hints() { :; }
+        _mtdd_h3_udp_holder() { :; }
+        MTPROXYL_MODE=manager
+        PROXY_MODE=combined
+        WEB_ENABLED=true
+        WEB_FRONTEND=nginx
+        WEB_LAYOUT=shared
+        PROXY_PORT=443
+        WEB_PUBLIC_PORT=443
+        SELFMASK_ENABLED=false
+        MASKING_ENABLED=true
+        MTDD_WEB_DIRECT=false
+        ! mtdd_transport_command http3 fallback >/dev/null 2>&1
+        MTDD_WEB_DIRECT=true
+        WEB_CARRIERS=websocket,https
+        WEB_MTDD_RTC=""
+        WEB_MTDD_H3=""
+        mtdd_transport_command http3 fallback
+        [ "$WEB_CARRIERS" = "websocket,http3,https" ]
+        [ "$WEB_MTDD_H3" = "0.0.0.0:443" ]
+        generate_mtdd_config
+        jq -e '.web.carriers == ["websocket","http3","https"] and .web.h3_listen == ["0.0.0.0:443"]' "$MTDD_MGR_CONFIG" >/dev/null
+
+        mtdd_transport_command http3 first 0.0.0.0:443,0.0.0.0:444
+        [ "$WEB_CARRIERS" = "http3,websocket,https" ]
+        [ "$WEB_MTDD_H3" = "0.0.0.0:443,0.0.0.0:444" ]
+        generate_mtdd_config
+        jq -e '.web.carriers == ["http3","websocket","https"] and .web.h3_listen == ["0.0.0.0:443","0.0.0.0:444"]' "$MTDD_MGR_CONFIG" >/dev/null
+
+        # Конфликт UDP-порта между HTTP/3 и WebRTC отклоняется.
+        if mtdd_supports webrtc; then
+            WEB_CARRIERS=http3,websocket,https,webrtc
+            WEB_MTDD_RTC=192.0.2.1@0.0.0.0:443
+            ! generate_mtdd_config >/dev/null 2>&1
+            # На разных портах (443 и 3478) проходит.
+            WEB_MTDD_RTC=192.0.2.1@0.0.0.0:3478
+            generate_mtdd_config
+            jq -e '.web.h3_listen == ["0.0.0.0:443","0.0.0.0:444"] and .web.rtc_listen == ["0.0.0.0:3478"]' "$MTDD_MGR_CONFIG" >/dev/null
+            mtdd_transport_command webrtc off
+            [ "$WEB_CARRIERS" = "http3,websocket,https" ]
+        fi
+
+        mtdd_transport_command http3 off
+        [ "$WEB_MTDD_H3" = off ]
+        [ "$WEB_CARRIERS" = "websocket,https" ]
+        generate_mtdd_config
+        jq -e '.web.h3_listen == null and (.web.carriers | index("http3") == null)' "$MTDD_MGR_CONFIG" >/dev/null
+
+        # Откат на старый mtdd без HTTP/3 и trace_socket автоматически снимает h3_listen, http3 и trace_socket.
+        fake_old="$t/mtdd-old"
+        cat > "$fake_old" <<'OLD'
+#!/bin/bash
+cfg=""
+while [ $# -gt 0 ]; do
+    case "$1" in --config) cfg="$2"; shift 2 ;; *) shift ;; esac
+done
+if grep -q 'h3_listen' "$cfg"; then
+    echo "unknown web option: h3_listen" >&2; exit 1
+fi
+if grep -q '"http3"' "$cfg"; then
+    echo 'web.carriers entries must be "websocket", "https" or "webrtc"' >&2; exit 1
+fi
+if grep -q 'trace_socket' "$cfg"; then
+    echo "unknown web option: trace_socket" >&2; exit 1
+fi
+exit 0
+OLD
+        chmod +x "$fake_old"
+        MTDD_MGR_CHECK_BIN="$fake_old"
+        printf '{"web":{"h3_listen":["0.0.0.0:443"],"trace_socket":"/run/mtdd-trace.sock"}}
+' > "$MTDD_MGR_TUNE"
+        WEB_CARRIERS=http3,websocket,https
+        WEB_MTDD_H3=0.0.0.0:443
+        generate_mtdd_config
+        jq -e '.web.h3_listen == null and .web.trace_socket == null and .web.carriers == ["websocket","https"]' "$MTDD_MGR_CONFIG" >/dev/null
+        rm -f "$MTDD_MGR_TUNE"
+        unset MTDD_MGR_CHECK_BIN
+    fi
+)
 printf 'OK mtdd_web%s\n' "${MTPROXYL_TEST_MTDD_BIN:+ (real binary)}"

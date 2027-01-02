@@ -8,13 +8,28 @@ mtdd_net_is_enabled() {
     [ -f "$MTDD_NET_UNIT" ] && systemctl is-enabled --quiet mtproxyl-mtdd-net.service 2>/dev/null
 }
 
+_mtdd_net_bin() {
+    if [ -n "${MTDD_NET_BIN:-}" ]; then
+        printf '%s\n' "$MTDD_NET_BIN"
+        return 0
+    fi
+    if declare -F mtdd_mgr_active >/dev/null && mtdd_mgr_active; then
+        mtdd_mgr_names 2>/dev/null || true
+        printf '%s\n' "${MTDD_MGR_BIN:-}"
+    elif declare -F mtdd_bin >/dev/null; then
+        mtdd_bin 2>/dev/null || true
+    fi
+}
+
 _mtdd_net_worker() {
+    local _mbin; _mbin=$(_mtdd_net_bin 2>/dev/null || true)
     python3 -I - "$1" "$MTDD_NET_STATE" "${MTDD_NET_PROC_ROOT:-/proc}" \
-        "${MTDD_NET_SYS_ROOT:-/sys}" "$MTDD_NET_CONF" "${MTDD_NET_IFACES:-}" <<'PY'
+        "${MTDD_NET_SYS_ROOT:-/sys}" "$MTDD_NET_CONF" "${MTDD_NET_IFACES:-}" "$_mbin" <<'PY'
 import errno, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
-action, directory, proc, sysfs, config, forced_ifaces = sys.argv[1:]
+action, directory, proc, sysfs, config, forced_ifaces = sys.argv[1:7]
+mtdd_bin = sys.argv[7] if len(sys.argv) > 7 else ''
 directory, proc, sysfs, config = map(Path, (directory, proc, sysfs, config))
 if action == 'stop' and not directory.exists():
     sys.exit(0)
@@ -27,8 +42,9 @@ try:
     state = json.loads(path.read_text()) if path.exists() else {'sysctl': {}, 'interfaces': {}}
     if isinstance(state, dict):
         state.setdefault('qdiscs', {})
+        state.setdefault('fq_slack', {})
         state.setdefault('skipped', {})
-    if not isinstance(state, dict) or any(not isinstance(state.get(k), dict) for k in ('sysctl', 'interfaces', 'qdiscs', 'skipped')):
+    if not isinstance(state, dict) or any(not isinstance(state.get(k), dict) for k in ('sysctl', 'interfaces', 'qdiscs', 'fq_slack', 'skipped')):
         raise ValueError('неверный формат журнала')
 except (OSError, ValueError) as error:
     sys.exit(f'Сетевая оптимизация mtdd: не удалось прочитать {path}: {error}')
@@ -180,6 +196,78 @@ def apply_fq(dev):
         state['qdiscs'][key]['new'] = current
         save()
 
+def tc_qdisc(verb, dev, parent, args):
+    where = ['root'] if parent == 'root' else ['parent', parent]
+    res = subprocess.run(['tc', 'qdisc', verb, 'dev', dev, *where, *args], capture_output=True, text=True)
+    if res.returncode != 0:
+        err = (res.stderr or '').strip()
+        raise subprocess.CalledProcessError(res.returncode, res.args, output=res.stdout, stderr=err)
+
+def share_fq_timers(dev):
+    if 'sch_fq' in state['skipped']:
+        return
+    try:
+        rows = qdiscs(dev)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    # Безымянный multiqueue-корень 0: нельзя адресовать по parent :N — ставим handle 1: только если default_qdisc == fq.
+    if any(p.startswith(':') and r.get('kind') == 'fq' and (r.get('options') or {}).get('timer_slack') == 10000 for p, r in rows.items()):
+        dq = read(proc / 'sys/net/core/default_qdisc')
+        if dq == ['fq']:
+            try:
+                replace(dev, 'root', ['handle', '1:', 'mq'])
+                rows = qdiscs(dev)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return
+        else:
+            return
+    for parent, row in rows.items():
+        if row.get('kind') != 'fq':
+            continue
+        slack = (row.get('options') or {}).get('timer_slack')
+        if slack != 10000:
+            continue
+        key = f'{dev}/{parent}'
+        try:
+            tc_qdisc('replace', dev, parent, ['fq', 'timer_slack', '1ms'])
+        except subprocess.CalledProcessError as error:
+            state['skipped']['fq_slack'] = (error.stderr or 'timer_slack не поддерживается').splitlines()[0][:200]
+            save()
+            return
+        try:
+            current = qdiscs(dev).get(parent)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            current = None
+        if not current or current.get('kind') != 'fq' or (current.get('options') or {}).get('timer_slack') != 1000000:
+            continue
+        state['skipped'].pop('fq_slack', None)
+        if key in state['qdiscs']:
+            state['qdiscs'][key]['new'] = current
+        else:
+            state['fq_slack'][key] = {'old': '10us', 'new': '1ms', 'new_ns': 1000000}
+        save()
+
+def apply_bbr_bursts():
+    if not mtdd_bin or not os.access(mtdd_bin, os.X_OK):
+        return
+    cc_path = proc / 'sys/net/ipv4/tcp_congestion_control'
+    cc_val = cc_path.read_text().strip() if cc_path.exists() else ''
+    if cc_val != 'bbr':
+        return
+    try:
+        res = subprocess.run([mtdd_bin, '--bbr-bursts', 'on'], capture_output=True, text=True)
+    except OSError as error:
+        state['skipped']['bbr_bursts'] = str(error)[:200]
+        save()
+        return
+    if res.returncode == 0:
+        state['bbr_bursts'] = True
+        state['skipped'].pop('bbr_bursts', None)
+    else:
+        reason = (res.stderr or res.stdout or 'не поддерживается').strip()
+        state['skipped']['bbr_bursts'] = reason.splitlines()[0][:200] if reason else 'не поддерживается'
+    save()
+
 def stop():
     failed = False
     for group in ('sysctl', 'interfaces'):
@@ -192,6 +280,38 @@ def stop():
             except OSError as error:
                 failed = True
                 print(f'Не удалось восстановить {key}: {error}', file=sys.stderr)
+    for key, record in list(state['fq_slack'].items()):
+        dev, parent = key.split('/', 1)
+        try:
+            if (sysfs / 'class/net' / dev).exists():
+                current = qdiscs(dev).get(parent)
+                if current and current.get('kind') == 'fq' and (current.get('options') or {}).get('timer_slack') == record.get('new_ns', 1000000):
+                    try:
+                        tc_qdisc('change', dev, parent, ['fq', 'timer_slack', record.get('old', '10us')])
+                    except subprocess.CalledProcessError:
+                        tc_qdisc('replace', dev, parent, ['fq', 'timer_slack', record.get('old', '10us')])
+            del state['fq_slack'][key]
+            save()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            failed = True
+            print(f'Не удалось восстановить timer_slack {key}: {error}', file=sys.stderr)
+    if state.get('bbr_bursts'):
+        try:
+            if mtdd_bin and os.access(mtdd_bin, os.X_OK):
+                res = subprocess.run([mtdd_bin, '--bbr-bursts', 'off'], capture_output=True, text=True)
+                if res.returncode != 0:
+                    failed = True
+                    msg = (res.stderr or res.stdout or f'код {res.returncode}').strip()
+                    print(f'Не удалось отключить mtdd_bbr: {msg}', file=sys.stderr)
+                else:
+                    state.pop('bbr_bursts', None)
+                    save()
+            else:
+                state.pop('bbr_bursts', None)
+                save()
+        except OSError as error:
+            failed = True
+            print(f'Не удалось отключить mtdd_bbr: {error}', file=sys.stderr)
     for key, record in list(state['qdiscs'].items()):
         dev, parent = key.split('/', 1)
         try:
@@ -334,6 +454,8 @@ def start():
             if current == [0] or key in state['interfaces']:
                 setting('interfaces', key, target, [value])
         apply_fq(dev)
+        share_fq_timers(dev)
+    apply_bbr_bursts()
     data = '# Managed by MTProxyL mtdd network optimization\n'
     data += ''.join(f"{key} = {' '.join(map(str, record['new']))}\n" for key, record in sorted(state['sysctl'].items()))
     state['conf_previous_sha256'] = state.get('conf_sha256')
@@ -344,7 +466,7 @@ def start():
     save()
 
 def show_status():
-    if not any(state[k] for k in ('sysctl', 'interfaces', 'qdiscs', 'skipped')):
+    if not any(state[k] for k in ('sysctl', 'interfaces', 'qdiscs', 'fq_slack', 'skipped')) and not state.get('bbr_bursts'):
         print('  Нет сохранённых изменений параметров.')
         return
     width = max(40, shutil.get_terminal_size((80, 24)).columns)
@@ -365,9 +487,18 @@ def show_status():
         for key, record in sorted(state['sysctl'].items()):
             row(key, record)
     for key, record in sorted(state['qdiscs'].items()):
-        print(f"    tc {key}: {record['old']['kind']} → fq")
+        extra = ' (timer_slack 1ms)' if (record.get('new', {}).get('options') or {}).get('timer_slack') == 1000000 else ''
+        print(f"    tc {key}: {record['old']['kind']} → fq{extra}")
+    for key, record in sorted(state['fq_slack'].items()):
+        print(f"    tc {key} timer_slack: {record['old']} → {record['new']}")
+    if state.get('bbr_bursts'):
+        print('    mtdd_bbr (--bbr-bursts): включён')
     if state['skipped'].get('sch_fq'):
         print('  ! Пропущено: fq (модуль ядра sch_fq недоступен; на Ubuntu: apt install linux-modules-extra-$(uname -r))')
+    if state['skipped'].get('fq_slack'):
+        print(f"  ! Пропущено: fq timer_slack ({state['skipped']['fq_slack']})")
+    if state['skipped'].get('bbr_bursts'):
+        print(f"  ! Пропущено: mtdd_bbr ({state['skipped']['bbr_bursts']})")
     cc_path = proc / 'sys/net/ipv4/tcp_congestion_control'
     cc_val = cc_path.read_text().strip() if cc_path.exists() else ''
     if cc_val == 'bbr' and shutil.which('tc'):
@@ -419,11 +550,19 @@ mtdd_net_enable() {
     command -v python3 >/dev/null && command -v ip >/dev/null && command -v tc >/dev/null && command -v systemctl >/dev/null || {
         log_error 'Нужны python3, iproute2 и systemd'; return 1; }
     mkdir -p "${MTDD_NET_UNIT%/*}" || return 1
+    local _before=""
+    if declare -F mtdd_mgr_active >/dev/null && mtdd_mgr_active; then
+        mtdd_mgr_names 2>/dev/null || true
+        [ -n "${MTDD_MGR_SERVICE:-}" ] && _before="Before=${MTDD_MGR_SERVICE}.service"$'\n'
+    elif [ -n "${MTDD_UNIT:-}" ]; then
+        _before="Before=${MTDD_UNIT}"$'\n'
+    fi
     cat > "$MTDD_NET_UNIT" <<EOF
 [Unit]
 Description=MTProxyL mtdd network optimization
 After=network-online.target
 Wants=network-online.target
+${_before}
 
 [Service]
 Type=oneshot
