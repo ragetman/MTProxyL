@@ -4,7 +4,7 @@
 
 Все изменения проекта документируются в этом файле.
 
-## v1.9.10 — в разработке
+## v1.9.10 — 02.01.2027
 
 - Поддержка **mtdd 1.1.1** (обновление через `mtproxyl engine update main` или `mtproxyl engine update 1.1.1` и безопасный откат на более ранние сборки):
   - **HTTP/3 (UDP) для WEB-прокси**: добавлены проверка `mtdd_supports http3`, параметр `WEB_MTDD_H3` (`IPv4:порт[,...]`, `auto`, `off`), поддержка `http3` в любой позиции `WEB_CARRIERS`, команды `mtproxyl web http3 first|fallback [IPv4:порт,...] | off`, пункт в меню WEB Proxy, аргумент установщика `--mtdd-h3` (включая `argsgen` и `migrate`), проверка занятости UDP-порта и DNS-записи `HTTPS` (`alpn="h3,h2"`), а также автоматическое открытие UDP-портов `web.h3_listen` в таблице лимитера `lib/nft.sh`.
